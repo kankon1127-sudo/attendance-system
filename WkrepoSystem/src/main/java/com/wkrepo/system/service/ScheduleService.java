@@ -607,6 +607,32 @@ public class ScheduleService {
         public boolean accepting() {
             return event.isOpen() && !pastDeadline;
         }
+
+        /** スマホ用カード：この候補日時の ○・△・× ごとの人数と回答者（回答順） */
+        public List<AnswerGroup> answerGroups(Long optionId) {
+            ScheduleBestOption.Tally tally = tallies.get(optionId);
+            return List.of(
+                    answerGroup(optionId, ScheduleAnswerValue.OK, tally == null ? 0 : tally.ok()),
+                    answerGroup(optionId, ScheduleAnswerValue.MAYBE, tally == null ? 0 : tally.maybe()),
+                    answerGroup(optionId, ScheduleAnswerValue.NO, tally == null ? 0 : tally.no()));
+        }
+
+        private AnswerGroup answerGroup(Long optionId, ScheduleAnswerValue value, int count) {
+            return new AnswerGroup(value, count, respondents.stream()
+                    .filter(respondent -> respondent.answers().get(optionId) == value).toList());
+        }
+    }
+
+    /** 候補日時 1 件の ○・△・× のどれか 1 つ：人数（集計表と同じ）と、そう回答した人 */
+    public record AnswerGroup(ScheduleAnswerValue value, int count, List<Respondent> respondents) {
+
+        public String mark() {
+            return switch (value) {
+                case OK -> "○";
+                case MAYBE -> "△";
+                case NO -> "×";
+            };
+        }
     }
 
     @Transactional(readOnly = true)

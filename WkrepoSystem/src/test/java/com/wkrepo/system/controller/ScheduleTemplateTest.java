@@ -106,6 +106,43 @@ class ScheduleTemplateTest {
     }
 
     @Test
+    void summaryShowsCardsPerOptionForPhonesAndKeepsTheTableForWideScreens() {
+        event.setTitle("歓迎会");
+        ScheduleService.Respondent yamada = new ScheduleService.Respondent(1L, 5L, "山田", false, false, "19 時以降なら",
+                Map.of(option1.getId(), ScheduleAnswerValue.OK, option2.getId(), ScheduleAnswerValue.NO), null);
+        ScheduleService.Respondent guest = new ScheduleService.Respondent(2L, null, "<b>佐藤</b>", true, false, null,
+                Map.of(option1.getId(), ScheduleAnswerValue.OK, option2.getId(), ScheduleAnswerValue.MAYBE), null);
+        ScheduleService.Respondent suzuki = new ScheduleService.Respondent(3L, 6L, "鈴木", false, false, null,
+                Map.of(option1.getId(), ScheduleAnswerValue.MAYBE), null);
+        Map<Long, ScheduleBestOption.Tally> tallies = Map.of(
+                option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 2, 1, 0),
+                option2.getId(), new ScheduleBestOption.Tally(option2.getId(), 0, 1, 1));
+        ScheduleService.Summary summary = new ScheduleService.Summary(event, "作成者", List.of(option1, option2),
+                tallies, Set.of(option1.getId()), List.of(yamada, guest, suzuki), List.of("田中", "高橋"), 3, 5, null,
+                false, true, false, false, false, null);
+
+        String html = render("schedule-summary", Map.of("summary", summary)).replaceAll("\\s+", " ");
+
+        // 表は 768px 以上だけ、カードは 768px 未満だけ
+        assertThat(html).contains("class=\"summary-cards d-md-none\"").contains("class=\"summary-scroll d-none d-md-block\"");
+        String cards = html.substring(html.indexOf("summary-cards"), html.indexOf("summary-scroll"));
+        // 候補日時の順に 1 枚ずつ。最適な日時は ★ 付きで強調
+        assertThat(cards.indexOf("12/18(金) 19:00〜")).isLessThan(cards.indexOf("12/19(土) 18:00〜20:00"));
+        assertThat(cards).containsPattern("summary-card is-best\"> <div class=\"summary-card-head\"> <span class=\"best-mark\"[^>]*>★</span> <span>12/18\\(金\\) 19:00〜</span>");
+        assertThat(cards.split("best-mark", -1)).hasSize(2);
+        // ○△× ごとに人数と名前（、区切り、ゲストは（ゲスト）付き、名前は文字として表示）
+        assertThat(cards).containsPattern("answer-OK\">○</span> <span class=\"summary-card-count\">2 人</span> "
+                + "<span class=\"summary-card-names\"><span>山田</span>、<span>&lt;b&gt;佐藤&lt;/b&gt;（ゲスト）</span></span>");
+        assertThat(cards).containsPattern("answer-MAYBE\">△</span> <span class=\"summary-card-count\">1 人</span> "
+                + "<span class=\"summary-card-names\"><span>鈴木</span></span>");
+        // 0 人のときは人数だけ
+        assertThat(cards).containsPattern("answer-NO\">×</span> <span class=\"summary-card-count\">0 人</span> </div>");
+        // カードの下にコメントと未回答者一覧
+        assertThat(html.indexOf("回答者のコメント")).isGreaterThan(html.indexOf("summary-scroll"));
+        assertThat(html).contains("19 時以降なら").contains("未回答（2 人）").contains("田中、高橋");
+    }
+
+    @Test
     void summaryOfDecidedEventShowsTheDecidedOption() {
         event.setStatus(ScheduleStatus.DECIDED);
         event.setDecidedOptionId(option2.getId());

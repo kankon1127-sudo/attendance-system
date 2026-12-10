@@ -6,9 +6,33 @@
   ここには利用者の入力をすべて th:text で出す（HTML として解釈させない）。
 -->
 
-<!-- 集計表：候補日時ごとの ○△×（回答者ごと）と人数。最適な日時は緑、確定した日時は青 -->
+<!--
+  集計：候補日時ごとの ○△×（回答者ごと）と人数。最適な日時は緑、確定した日時は青。
+  幅 768px 以上は表、それより狭い（スマホ）ときは候補日時ごとのカード。
+-->
 <th:block th:fragment="summaryTable(summary)">
-    <div class="summary-scroll">
+    <div class="summary-cards d-md-none">
+        <div class="summary-card" th:each="option : ${summary.options()}"
+             th:with="best=${#sets.contains(summary.bestOptionIds(), option.id)},
+                      decided=${summary.event().decidedOptionId != null and summary.event().decidedOptionId == option.id}"
+             th:classappend="${decided} ? 'is-decided' : (${best} ? 'is-best')">
+            <div class="summary-card-head">
+                <span class="best-mark" th:if="${best}" th:title="#{schedule.summary.bestLegend}">★</span>
+                <span th:text="${@scheduleFormat.option(option, #locale)}">12/18(金) 19:00〜</span>
+                <i class="bi bi-check-circle-fill decided-mark" th:if="${decided}" th:title="#{schedule.status.DECIDED}"></i>
+            </div>
+            <div class="summary-card-row" th:each="group : ${summary.answerGroups(option.id)}">
+                <span class="summary-card-mark" th:classappend="${'answer-' + group.value().name()}"
+                      th:text="${group.mark()}">○</span>
+                <span class="summary-card-count" th:text="#{schedule.summary.peopleCount(${group.count()})}">2 人</span>
+                <span class="summary-card-names" th:unless="${group.count() == 0}"><th:block
+                      th:each="respondent, stat : ${group.respondents()}"><span th:classappend="${respondent.me()} ? 'me'"
+                      th:text="${respondent.guest()} ? #{schedule.summary.guestName(${respondent.name()})} : ${respondent.name()}">山田</span><th:block
+                      th:unless="${stat.last}">、</th:block></th:block></span>
+            </div>
+        </div>
+    </div>
+    <div class="summary-scroll d-none d-md-block">
         <table class="summary-table">
             <thead>
             <tr>

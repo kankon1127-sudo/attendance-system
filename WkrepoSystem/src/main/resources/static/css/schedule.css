@@ -23,6 +23,22 @@
 .answer-NO { color: #dc2626; font-weight: 700; font-size: 17px; }
 .answer-missing { color: #cbd5e1; }
 
+/* スマホ（768px 未満）：候補日時ごとのカード。名前は折り返し、横スクロールは出さない */
+.summary-cards { display: flex; flex-direction: column; gap: 10px; }
+.summary-card { border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; background: #fff; min-width: 0; }
+.summary-card-head { padding: 8px 12px; font-weight: 600; background: #f8fafc; border-bottom: 1px solid #e2e8f0;
+                     overflow-wrap: anywhere; }
+.summary-card.is-best .summary-card-head { background: #d1fae5; color: #065f46; }
+.summary-card.is-decided .summary-card-head { background: #dbeafe; color: #1e3a8a; }
+.summary-card .best-mark { color: #059669; margin-right: 4px; }
+.summary-card .decided-mark { color: #1d4ed8; margin-left: 4px; }
+.summary-card-row { display: flex; align-items: baseline; gap: 8px; padding: 6px 12px; border-bottom: 1px solid #f1f5f9; }
+.summary-card-row:last-child { border-bottom: 0; }
+.summary-card-mark { flex: 0 0 auto; width: 1.2em; text-align: center; }
+.summary-card-count { flex: 0 0 auto; font-variant-numeric: tabular-nums; color: #475569; font-size: 14px; white-space: nowrap; }
+.summary-card-names { flex: 1 1 auto; min-width: 0; font-size: 14px; color: #334155; overflow-wrap: anywhere; }
+.summary-card-names .me { color: #1d4ed8; font-weight: 600; }
+
 /* 回答：候補日時ごとに ○△× のボタン */
 .answer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0;
               border-bottom: 1px solid #f1f5f9; }
