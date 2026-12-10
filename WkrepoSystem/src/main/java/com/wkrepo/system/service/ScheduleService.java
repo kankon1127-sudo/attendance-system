@@ -517,6 +517,60 @@ public class ScheduleService {
         responseRepository.delete(response);
     }
 
+    // ------------------------------------------------------------------ 確定・終了・削除
+
+    /** 確定・終了・削除ができる人：作成者と ADMIN */
+    public static boolean canManage(ScheduleEvent event, User user) {
+        return isCreator(event, user) || isAdmin(user);
+    }
+
+    private ScheduleEvent requireManageable(Long id, User user) {
+        ScheduleEvent event = requireViewable(id, user);
+        if (!canManage(event, user)) {
+            throw ScheduleAccessException.forbidden("schedule.error.manageForbidden");
+        }
+        return event;
+    }
+
+    /** 日時を確定する。以後は回答・編集できない（受付中のときだけ） */
+    @Transactional
+    public ScheduleEvent decide(Long id, Long optionId, User user) {
+        ScheduleEvent event = requireManageable(id, user);
+        if (!event.isOpen()) {
+            throw ScheduleAccessException.forbidden("schedule.error.readOnly");
+        }
+        ScheduleOption option = optionId == null ? null : optionRepository.findById(optionId)
+                .filter(found -> found.getEventId().equals(id)).orElse(null);
+        if (option == null) {
+            throw new BusinessException("schedule.error.optionNotFound");
+        }
+        event.setStatus(ScheduleStatus.DECIDED);
+        event.setDecidedOptionId(option.getId());
+        return eventRepository.save(event);
+    }
+
+    /** 日時を確定せずに終了する（受付中のときだけ） */
+    @Transactional
+    public ScheduleEvent close(Long id, User user) {
+        ScheduleEvent event = requireManageable(id, user);
+        if (!event.isOpen()) {
+            throw ScheduleAccessException.forbidden("schedule.error.readOnly");
+        }
+        event.setStatus(ScheduleStatus.CLOSED);
+        return eventRepository.save(event);
+    }
+
+    /** イベントを削除する。候補日時・指定メンバー・回答もすべて消す（確定済み・終了後でも削除できる） */
+    @Transactional
+    public void delete(Long id, User user) {
+        ScheduleEvent event = requireManageable(id, user);
+        answerRepository.deleteByEventId(id);
+        responseRepository.deleteByEventId(id);
+        targetRepository.deleteByEventId(id);
+        optionRepository.deleteByEventId(id);
+        eventRepository.delete(event);
+    }
+
     // ------------------------------------------------------------------ 集計
 
     /** 集計表の 1 列（回答者 1 人） */
@@ -535,11 +589,17 @@ public class ScheduleService {
                           List<Respondent> respondents, List<String> notAnsweredNames,
                           int answeredCount, int expectedCount, ScheduleOption decidedOption,
                           boolean pastDeadline, boolean canAnswer, boolean canEdit, boolean canManageResponses,
-                          Respondent mine) {
+                          boolean canManage, Respondent mine) {
 
         /** 本人の回答に、まだ答えていない候補日時がある（候補が追加された） */
         public boolean mineIncomplete() {
             return mine != null && options.stream().anyMatch(option -> mine.missing(option.getId()));
+        }
+
+        /** 確定する日時の初期選択：最適な日時のうち最も早いもの（なければ最初の候補） */
+        public Long defaultDecideOptionId() {
+            return options.stream().map(ScheduleOption::getId).filter(bestOptionIds::contains).findFirst()
+                    .orElse(options.isEmpty() ? null : options.get(0).getId());
         }
 
         /** 回答を受け付けている（受付中かつ締切前） */
@@ -587,7 +647,7 @@ public class ScheduleService {
         return new Summary(event, Optional.ofNullable(users.get(event.getCreatorId())).map(User::getName).orElse(""),
                 options, tallies, ScheduleBestOption.best(tallies.values()), respondents, notAnswered,
                 answeredCount, members.size(), decided, isPastDeadline(event), canAnswer(event, user),
-                creator && event.isOpen(), creator && event.isOpen(),
+                creator && event.isOpen(), creator && event.isOpen(), canManage(event, user),
                 respondents.stream().filter(Respondent::me).findFirst().orElse(null));
     }
 

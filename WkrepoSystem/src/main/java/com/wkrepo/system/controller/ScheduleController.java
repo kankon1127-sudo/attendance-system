@@ -155,6 +155,35 @@ public class ScheduleController {
         return "redirect:/schedule/" + id;
     }
 
+    // ------------------------------------------------------------------ 確定・終了・削除（作成者・ADMIN）
+
+    @PostMapping("/{id}/decide")
+    public String decide(@PathVariable("id") Long id, @RequestParam(name = "optionId", required = false) Long optionId,
+                         HttpSession session, RedirectAttributes redirect) {
+        try {
+            scheduleService.decide(id, optionId, currentUser(session));
+        } catch (BusinessException e) {
+            redirect.addFlashAttribute("errorMessage", messages.of(e));
+            return "redirect:/schedule/" + id;
+        }
+        redirect.addFlashAttribute("message", messages.get("schedule.message.decided"));
+        return "redirect:/schedule/" + id;
+    }
+
+    @PostMapping("/{id}/close")
+    public String close(@PathVariable("id") Long id, HttpSession session, RedirectAttributes redirect) {
+        scheduleService.close(id, currentUser(session));
+        redirect.addFlashAttribute("message", messages.get("schedule.message.closed"));
+        return "redirect:/schedule/" + id;
+    }
+
+    @PostMapping("/{id}/delete")
+    public String delete(@PathVariable("id") Long id, HttpSession session, RedirectAttributes redirect) {
+        scheduleService.delete(id, currentUser(session));
+        redirect.addFlashAttribute("message", messages.get("schedule.message.deleted"));
+        return "redirect:/schedule";
+    }
+
     /** answer_{候補日時 ID}=OK/MAYBE/NO を取り出す（数字でない ID は無視） */
     static Map<Long, String> answerParams(Map<String, String> params) {
         Map<Long, String> answers = new LinkedHashMap<>();

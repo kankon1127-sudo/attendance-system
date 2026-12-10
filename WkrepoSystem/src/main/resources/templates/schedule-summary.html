@@ -35,6 +35,8 @@
         .respondent-list .name { font-weight: 600; white-space: nowrap; }
         .respondent-list .comment { flex: 1 1 auto; white-space: pre-wrap; word-break: break-word; color: #334155; }
         .respondent-list form { margin-left: auto; }
+        .manage-panel { border-top: 1px solid #e2e8f0; padding-top: 16px; }
+        .notice-box textarea { background: #fff; resize: vertical; }
     </style>
 </head>
 <body>
@@ -77,6 +79,16 @@
         <div class="alert alert-primary mt-3 mb-0" th:if="${summary.decidedOption() != null}">
             <i class="bi bi-check-circle"></i>
             <span th:text="#{schedule.summary.decided(${@scheduleFormat.option(summary.decidedOption(), #locale)})}">12/18(金) 19:00〜 に確定しました。</span>
+            <!-- 確定の通知文（コピーしてチャット・メールに貼る） -->
+            <div class="notice-box mt-2">
+                <label class="form-label small mb-1" for="noticeText" th:text="#{schedule.notice.title}">通知文</label>
+                <textarea class="form-control form-control-sm" id="noticeText" rows="2" readonly
+                          th:text="#{schedule.notice.text(${event.title}, ${@scheduleFormat.decided(summary.decidedOption(), #locale)})}">【歓迎会】12/18(金) 19:00 に決定しました。</textarea>
+                <button type="button" class="btn btn-primary btn-sm mt-2" id="copyNotice"
+                        th:attr="data-copied=#{schedule.notice.copied}">
+                    <i class="bi bi-clipboard"></i> <span th:text="#{schedule.notice.copy}">通知文をコピー</span>
+                </button>
+            </div>
         </div>
         <div class="alert alert-secondary mt-3 mb-0" th:if="${event.status.name() == 'CLOSED'}"
              th:text="#{schedule.summary.closed}">この日程調整は終了しました。</div>
@@ -161,7 +173,82 @@
             <h6 class="mt-4 mb-1" th:text="#{schedule.summary.notAnsweredTitle(${summary.notAnsweredNames().size()})}">未回答（2 人）</h6>
             <div class="small" th:text="${#strings.listJoin(summary.notAnsweredNames(), '、')}">佐藤、鈴木</div>
         </th:block>
+
+        <!-- 確定・終了・削除（作成者・管理者） -->
+        <div class="manage-panel mt-4" th:if="${summary.canManage()}">
+            <h6 class="mb-2" th:text="#{schedule.manage.title}">日時の確定・終了</h6>
+            <form method="post" class="d-flex flex-wrap align-items-center gap-2 mb-2" id="decideForm"
+                  th:if="${event.open and !summary.options().isEmpty()}"
+                  th:action="@{/schedule/{id}/decide(id=${event.id})}"
+                  th:attr="data-confirm=#{schedule.manage.decideConfirm('{0}')}">
+                <input type="hidden" name="_csrf" th:value="${scheduleCsrf}">
+                <label class="small" for="decideOption" th:text="#{schedule.manage.decideLabel}">確定する日時</label>
+                <select class="form-select form-select-sm w-auto" id="decideOption" name="optionId">
+                    <option th:each="option : ${summary.options()}" th:value="${option.id}"
+                            th:with="best=${#sets.contains(summary.bestOptionIds(), option.id)}"
+                            th:selected="${option.id == summary.defaultDecideOptionId()}"
+                            th:text="${(best ? '★ ' : '') + @scheduleFormat.option(option, #locale)}">★ 12/18(金) 19:00〜</option>
+                </select>
+                <button type="submit" class="btn btn-success btn-sm">
+                    <i class="bi bi-check2-circle"></i> <span th:text="#{schedule.manage.decide}">この日時で確定</span>
+                </button>
+            </form>
+            <div class="d-flex flex-wrap gap-2">
+                <form method="post" th:if="${event.open}" th:action="@{/schedule/{id}/close(id=${event.id})}"
+                      th:attr="data-confirm=#{schedule.manage.closeConfirm}"
+                      onsubmit="return window.confirm(this.getAttribute('data-confirm'));">
+                    <input type="hidden" name="_csrf" th:value="${scheduleCsrf}">
+                    <button type="submit" class="btn btn-outline-secondary btn-sm" th:text="#{schedule.manage.close}">確定せずに終了</button>
+                </form>
+                <form method="post" th:action="@{/schedule/{id}/delete(id=${event.id})}"
+                      th:attr="data-confirm=#{schedule.manage.deleteConfirm}"
+                      onsubmit="return window.confirm(this.getAttribute('data-confirm'));">
+                    <input type="hidden" name="_csrf" th:value="${scheduleCsrf}">
+                    <button type="submit" class="btn btn-outline-danger btn-sm">
+                        <i class="bi bi-trash"></i> <span th:text="#{schedule.manage.delete}">削除</span>
+                    </button>
+                </form>
+            </div>
+        </div>
     </div>
+
+    <script>
+        (function () {
+            // 確定：選んだ日時を入れて確認する
+            var decideForm = document.getElementById('decideForm');
+            if (decideForm) {
+                decideForm.addEventListener('submit', function (event) {
+                    var select = document.getElementById('decideOption');
+                    var label = select.options[select.selectedIndex].text.replace(/^★\s*/, '');
+                    if (!window.confirm(decideForm.getAttribute('data-confirm').replace('{0}', label))) {
+                        event.preventDefault();
+                    }
+                });
+            }
+            // 通知文のコピー（clipboard API が使えない環境では選択してコピー）
+            var copy = document.getElementById('copyNotice');
+            if (copy) {
+                copy.addEventListener('click', function () {
+                    var text = document.getElementById('noticeText');
+                    function done() {
+                        var label = copy.querySelector('span');
+                        var original = label.textContent;
+                        label.textContent = copy.getAttribute('data-copied');
+                        setTimeout(function () { label.textContent = original; }, 2000);
+                    }
+                    if (navigator.clipboard && window.isSecureContext) {
+                        navigator.clipboard.writeText(text.value).then(done, function () {
+                            text.select(); document.execCommand('copy'); done();
+                        });
+                    } else {
+                        text.select();
+                        document.execCommand('copy');
+                        done();
+                    }
+                });
+            }
+        }());
+    </script>
 </th:block>
 </body>
 </html>

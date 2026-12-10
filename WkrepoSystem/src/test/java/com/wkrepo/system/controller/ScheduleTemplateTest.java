@@ -89,11 +89,15 @@ class ScheduleTemplateTest {
         tallies.put(option2.getId(), new ScheduleBestOption.Tally(option2.getId(), 0, 0, 1));
         ScheduleService.Summary summary = new ScheduleService.Summary(event, "<i>作成者</i>", List.of(option1, option2),
                 tallies, Set.of(option1.getId()), List.of(guest, me), List.of("<u>未回答</u>"), 1, 2, null,
-                false, true, true, true, me);
+                false, true, true, true, true, me);
 
         String html = render("schedule-summary", Map.of("summary", summary));
 
         assertThat(html).doesNotContain(XSS).contains(XSS_ESCAPED);
+        // 作成者には確定・終了・削除。確定する日時の初期選択は最適な日時
+        assertThat(html).contains("/schedule/7/decide").contains("/schedule/7/close").contains("/schedule/7/delete")
+                .containsPattern("<option value=\"11\"[^>]*selected=\"selected\">★ 12/18\\(金\\) 19:00〜</option>")
+                .doesNotContainPattern("<option value=\"12\"[^>]*selected");
         assertThat(html).doesNotContain("<img src=x").contains("&lt;img src=x onerror=alert(1)&gt;（ゲスト）");
         assertThat(html).doesNotContain("<b>太字").doesNotContain("<i>作成者").doesNotContain("<u>未回答");
         // 最適な日時の強調、○△× と未回答の表示
@@ -109,12 +113,34 @@ class ScheduleTemplateTest {
                 option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 0, 0, 0),
                 option2.getId(), new ScheduleBestOption.Tally(option2.getId(), 0, 0, 0));
         ScheduleService.Summary summary = new ScheduleService.Summary(event, "作成者", List.of(option1, option2),
-                tallies, Set.of(), List.of(), List.of(), 0, 2, option2, false, true, false, false, null);
+                tallies, Set.of(), List.of(), List.of(), 0, 2, option2, false, true, false, false, false, null);
 
         String html = render("schedule-summary", Map.of("summary", summary));
 
         assertThat(html).contains("12/19(土) 18:00〜20:00 に確定しました。").contains("is-decided")
                 .doesNotContain("/schedule/7/answer").doesNotContain("/schedule/7/edit");
+        // 通知文：タイトルは文字として表示され、確定日時が入る
+        assertThat(html).contains("【" + XSS_ESCAPED + "】12/19(土) 18:00〜20:00 に決定しました。予定を空けておいてください。")
+                .contains("id=\"copyNotice\"");
+        // 参加者には確定・終了・削除を出さない
+        assertThat(html).doesNotContain("/schedule/7/decide").doesNotContain("/schedule/7/close")
+                .doesNotContain("/schedule/7/delete");
+    }
+
+    @Test
+    void decidedNoticeHasNoTildeWhenThereIsNoEndTime() {
+        event.setStatus(ScheduleStatus.DECIDED);
+        event.setTitle("歓迎会");
+        event.setDecidedOptionId(option1.getId());
+        ScheduleService.Summary summary = new ScheduleService.Summary(event, "作成者", List.of(option1), Map.of(
+                option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 0, 0, 0)), Set.of(), List.of(), List.of(),
+                0, 1, option1, false, true, false, false, true, null);
+
+        String html = render("schedule-summary", Map.of("summary", summary));
+
+        assertThat(html).contains("【歓迎会】12/18(金) 19:00 に決定しました。")
+                // 確定後も削除はできるが、確定・終了はもうできない
+                .contains("/schedule/7/delete").doesNotContain("/schedule/7/decide").doesNotContain("/schedule/7/close");
     }
 
     @Test

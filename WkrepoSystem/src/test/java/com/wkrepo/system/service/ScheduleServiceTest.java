@@ -510,6 +510,93 @@ class ScheduleServiceTest {
         assertThat(service.summary(event.getId(), member).canManageResponses()).isFalse();
     }
 
+    // ------------------------------------------------------------------ 確定・終了・削除
+
+    @Test
+    void creatorOrAdminDecidesAnOptionOfTheEventOnce() {
+        ScheduleEvent event = service.create(creator, form("歓迎会", row("2026-12-18", "19:00", ""), row("2026-12-19", "19:00", "")));
+        ScheduleEvent other = service.create(member, form("別の会", row("2026-12-20", "19:00", "")));
+        List<ScheduleOption> options = service.options(event.getId());
+        Long otherOption = service.options(other.getId()).get(0).getId();
+
+        assertThatThrownBy(() -> service.decide(event.getId(), options.get(0).getId(), member))
+                .isInstanceOfSatisfying(ScheduleAccessException.class,
+                        e -> assertThat(e.getMessage()).isEqualTo("schedule.error.manageForbidden"));
+        assertThatThrownBy(() -> service.decide(event.getId(), otherOption, creator))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getMessageKey()).isEqualTo("schedule.error.optionNotFound"));
+        assertThatThrownBy(() -> service.decide(event.getId(), null, creator)).isInstanceOf(BusinessException.class);
+
+        ScheduleEvent decided = service.decide(event.getId(), options.get(1).getId(), creator);
+        assertThat(decided.getStatus()).isEqualTo(ScheduleStatus.DECIDED);
+        assertThat(decided.getDecidedOptionId()).isEqualTo(options.get(1).getId());
+        // 確定後はもう一度確定・終了できない（すべて閲覧のみ）
+        assertThatThrownBy(() -> service.decide(event.getId(), options.get(0).getId(), creator))
+                .isInstanceOfSatisfying(ScheduleAccessException.class,
+                        e -> assertThat(e.getMessage()).isEqualTo("schedule.error.readOnly"));
+        assertThatThrownBy(() -> service.close(event.getId(), creator)).isInstanceOf(ScheduleAccessException.class);
+
+        // ADMIN は他人のイベントも確定できる
+        assertThat(service.decide(other.getId(), otherOption, admin).getStatus()).isEqualTo(ScheduleStatus.DECIDED);
+    }
+
+    @Test
+    void closeEndsTheEventWithoutADecidedOption() {
+        ScheduleEvent event = service.create(creator, form("歓迎会", row("2026-12-18", "19:00", "")));
+        assertThatThrownBy(() -> service.close(event.getId(), member)).isInstanceOf(ScheduleAccessException.class);
+
+        ScheduleEvent closed = service.close(event.getId(), creator);
+
+        assertThat(closed.getStatus()).isEqualTo(ScheduleStatus.CLOSED);
+        assertThat(closed.getDecidedOptionId()).isNull();
+        assertThat(service.list(creator).ended()).extracting(r -> r.event().getId()).containsExactly(event.getId());
+        assertThatThrownBy(() -> service.submitAnswer(event.getId(), member,
+                answers(service.options(event.getId()), "OK"), null)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void deleteRemovesTheEventAndAllItsRowsOnly() {
+        ScheduleEvent event = selectedEvent(member, member2);
+        ScheduleEvent other = service.create(member, form("別の会", row("2026-12-20", "19:00", "")));
+        service.submitAnswer(event.getId(), member, answers(service.options(event.getId()), "OK"), "参加");
+        service.submitAnswer(other.getId(), member, answers(service.options(other.getId()), "NO"), null);
+        service.decide(event.getId(), service.options(event.getId()).get(0).getId(), creator);
+
+        assertThatThrownBy(() -> service.delete(event.getId(), member))
+                .isInstanceOfSatisfying(ScheduleAccessException.class, e -> assertThat(e.getStatus()).isEqualTo(403));
+        service.delete(event.getId(), creator);   // 確定後でも削除できる
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(eventRepository.findById(event.getId())).isEmpty();
+        assertThat(optionRepository.findByEventIdOrderBySortOrderAscIdAsc(event.getId())).isEmpty();
+        assertThat(targetRepository.findByEventId(event.getId())).isEmpty();
+        assertThat(responseRepository.findByEventIdOrderByCreatedAtAscIdAsc(event.getId())).isEmpty();
+        assertThat(answerRepository.findAll()).hasSize(1);   // 別のイベントの回答だけ残る
+        assertThatThrownBy(() -> service.requireViewable(event.getId(), creator))
+                .isInstanceOfSatisfying(ScheduleAccessException.class, e -> assertThat(e.getStatus()).isEqualTo(404));
+
+        service.delete(other.getId(), admin);   // ADMIN は他人のイベントも削除できる
+        assertThat(eventRepository.count()).isZero();
+    }
+
+    @Test
+    void defaultDecideOptionIsTheEarliestBestOne() {
+        ScheduleEvent event = service.create(creator, form("歓迎会",
+                row("2026-12-18", "19:00", ""), row("2026-12-19", "19:00", ""), row("2026-12-20", "19:00", "")));
+        List<ScheduleOption> options = service.options(event.getId());
+        assertThat(service.summary(event.getId(), creator).defaultDecideOptionId()).isEqualTo(options.get(0).getId());
+
+        service.submitAnswer(event.getId(), member, answers(options, "NO", "OK", "OK"), null);
+
+        ScheduleService.Summary summary = service.summary(event.getId(), creator);
+        assertThat(summary.bestOptionIds()).containsExactlyInAnyOrder(options.get(1).getId(), options.get(2).getId());
+        assertThat(summary.defaultDecideOptionId()).isEqualTo(options.get(1).getId());
+        assertThat(summary.canManage()).isTrue();
+        assertThat(service.summary(event.getId(), admin).canManage()).isTrue();
+        assertThat(service.summary(event.getId(), member).canManage()).isFalse();
+    }
+
     // ------------------------------------------------------------------ ヘルパー
 
     /** 候補日時の順に OK / MAYBE / NO を並べた回答 */

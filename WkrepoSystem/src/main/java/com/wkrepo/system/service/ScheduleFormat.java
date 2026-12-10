@@ -22,6 +22,13 @@ public class ScheduleFormat {
         return range(option.getStartAt(), option.getEndAt(), locale, LocalDate.now(ScheduleService.ZONE).getYear());
     }
 
+    /** 通知文に入れる確定日時（終了がなければ「〜」を付けない）。例：12/18(金) 19:00、12/19(土) 18:00〜20:00 */
+    public String decided(ScheduleOption option, Locale locale) {
+        int currentYear = LocalDate.now(ScheduleService.ZONE).getYear();
+        return date(option.getStartAt().toLocalDate(), locale, currentYear) + " " + option.getStartAt().format(TIME)
+                + (option.getEndAt() == null ? "" : "〜" + option.getEndAt().format(TIME));
+    }
+
     /** 締切（日付のみ） */
     public String deadline(LocalDateTime deadlineAt, Locale locale) {
         return deadlineAt == null ? "" : date(deadlineAt.toLocalDate(), locale, LocalDate.now(ScheduleService.ZONE).getYear());
