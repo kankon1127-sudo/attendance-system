@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ja" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout :: layout(~{::head}, ~{::main-content}, 'schedule', '日程調整')}">
+<head th:fragment="head">
+    <title th:text="${#messages.msg('page.schedule') + ' - ' + #messages.msg('brand.name')}">日程調整</title>
+    <style>
+        .schedule-card { background: #fff; border-radius: 12px; padding: 20px; margin-bottom: 20px;
+                         box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08); }
+        .schedule-card .nav-tabs .nav-link { color: #475569; }
+        .schedule-card .nav-tabs .nav-link.active { color: #1e293b; font-weight: 600; }
+        .schedule-table td, .schedule-table th { vertical-align: middle; }
+        .schedule-table .schedule-title { font-weight: 600; word-break: break-word; }
+        .schedule-table .schedule-title a { text-decoration: none; }
+        .schedule-table .schedule-desc { font-size: 12px; color: #64748b; overflow: hidden; text-overflow: ellipsis;
+                                         display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }
+        .schedule-table .text-past { color: #dc2626; }
+    </style>
+</head>
+<body>
+<th:block th:fragment="main-content">
+    <div class="schedule-card">
+        <div class="alert alert-success" th:if="${message}" th:text="${message}">作成しました。</div>
+
+        <div class="d-flex justify-content-between align-items-center gap-2 mb-3">
+            <h5 class="mb-0" th:text="#{page.schedule}">日程調整</h5>
+            <a href="/schedule/new" class="btn btn-primary btn-sm">
+                <i class="bi bi-plus-lg"></i> <span th:text="#{schedule.list.new}">新規作成</span>
+            </a>
+        </div>
+
+        <ul class="nav nav-tabs" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button class="nav-link" type="button" role="tab" data-bs-toggle="tab" data-bs-target="#tab-toAnswer"
+                        data-tab="toAnswer" th:classappend="${activeTab == 'toAnswer'} ? 'active'"
+                        th:attr="aria-selected=${activeTab == 'toAnswer'}">
+                    <span th:text="#{schedule.tab.toAnswer}">回答する</span>
+                    <span class="badge rounded-pill bg-danger" th:if="${view.pendingCount() > 0}"
+                          th:text="${view.pendingCount()}">1</span>
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link" type="button" role="tab" data-bs-toggle="tab" data-bs-target="#tab-mine"
+                        data-tab="mine" th:classappend="${activeTab == 'mine'} ? 'active'"
+                        th:attr="aria-selected=${activeTab == 'mine'}">
+                    <span th:text="#{schedule.tab.mine}">自分が作成</span>
+                    <span class="text-muted small" th:text="${view.mine().size()}">0</span>
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link" type="button" role="tab" data-bs-toggle="tab" data-bs-target="#tab-ended"
+                        data-tab="ended" th:classappend="${activeTab == 'ended'} ? 'active'"
+                        th:attr="aria-selected=${activeTab == 'ended'}">
+                    <span th:text="#{schedule.tab.ended}">終了</span>
+                    <span class="text-muted small" th:text="${view.ended().size()}">0</span>
+                </button>
+            </li>
+        </ul>
+
+        <div class="tab-content pt-3">
+            <div class="tab-pane fade" id="tab-toAnswer" role="tabpanel"
+                 th:classappend="${activeTab == 'toAnswer'} ? 'show active'"
+                 th:insert="~{schedule-list :: rows(${view.toAnswer()}, 'schedule.list.empty.toAnswer')}"></div>
+            <div class="tab-pane fade" id="tab-mine" role="tabpanel"
+                 th:classappend="${activeTab == 'mine'} ? 'show active'"
+                 th:insert="~{schedule-list :: rows(${view.mine()}, 'schedule.list.empty.mine')}"></div>
+            <div class="tab-pane fade" id="tab-ended" role="tabpanel"
+                 th:classappend="${activeTab == 'ended'} ? 'show active'"
+                 th:insert="~{schedule-list :: rows(${view.ended()}, 'schedule.list.empty.ended')}"></div>
+        </div>
+    </div>
+
+    <script>
+        // タブを切り替えたら URL の ?tab= も変える（再読み込みや戻るで同じタブを開く）
+        document.querySelectorAll('[data-tab]').forEach(function (button) {
+            button.addEventListener('shown.bs.tab', function () {
+                var url = new URL(window.location.href);
+                url.searchParams.set('tab', button.getAttribute('data-tab'));
+                window.history.replaceState(null, '', url.pathname + url.search);
+            });
+        });
+    </script>
+</th:block>
+
+<!-- 一覧の表（3 つのタブで共通） -->
+<th:block th:fragment="rows(list, emptyKey)">
+    <div class="alert alert-light border mb-0" th:if="${list.isEmpty()}" th:text="${#messages.msg(emptyKey)}">ありません。</div>
+    <div class="table-responsive" th:unless="${list.isEmpty()}">
+        <table class="table table-hover schedule-table mb-0">
+            <thead>
+            <tr>
+                <th th:text="#{schedule.col.title}">タイトル</th>
+                <th th:text="#{schedule.col.creator}">作成者</th>
+                <th th:text="#{schedule.col.deadline}">回答締切</th>
+                <th th:text="#{schedule.col.answers}">回答</th>
+                <th th:text="#{schedule.col.status}">状態</th>
+                <th th:text="#{common.operation}">操作</th>
+            </tr>
+            </thead>
+            <tbody>
+            <tr th:each="row : ${list}" th:with="event=${row.event()},
+                    creator=${event.creatorId == user.id}">
+                <td>
+                    <div class="schedule-title" th:text="${event.title}">歓迎会</div>
+                    <div class="schedule-desc" th:if="${event.description != null}" th:text="${event.description}">説明</div>
+                </td>
+                <td th:text="${row.creatorName()}">山田</td>
+                <td th:classappend="${row.pastDeadline()} ? 'text-past'"
+                    th:text="${event.deadlineAt == null} ? #{schedule.deadline.none} : ${@scheduleFormat.deadline(event.deadlineAt, #locale)}">12/18(金)</td>
+                <td th:text="#{schedule.answers.count(${row.answeredCount()}, ${row.expectedCount()})}">3 / 5 人</td>
+                <td>
+                    <span th:if="${event.status.name() == 'DECIDED'}" class="badge bg-success" th:text="#{schedule.status.DECIDED}">確定</span>
+                    <span th:if="${event.status.name() == 'CLOSED'}" class="badge bg-secondary" th:text="#{schedule.status.CLOSED}">終了</span>
+                    <th:block th:if="${event.open}">
+                        <span th:if="${row.pastDeadline()}" class="badge bg-secondary" th:text="#{schedule.status.pastDeadline}">締切済み</span>
+                        <span th:if="${row.needsMyAnswer()}" class="badge bg-danger" th:text="#{schedule.status.needsAnswer}">未回答</span>
+                        <span th:if="${!row.needsMyAnswer() and row.answeredByMe()}" class="badge text-bg-light border"
+                              th:text="#{schedule.status.answered}">回答済み</span>
+                        <span th:if="${!row.member() and !creator and !row.answeredByMe()}" class="badge text-bg-light border"
+                              th:text="#{schedule.status.viewOnly}">閲覧のみ</span>
+                        <span th:if="${!row.pastDeadline() and !row.needsMyAnswer() and (row.member() or creator) and !row.answeredByMe()}"
+                              class="badge bg-primary" th:text="#{schedule.status.OPEN}">受付中</span>
+                    </th:block>
+                </td>
+                <td>
+                    <a th:if="${creator and event.open}" class="btn btn-outline-secondary btn-sm"
+                       th:href="@{/schedule/{id}/edit(id=${event.id})}">
+                        <i class="bi bi-pencil"></i> <span th:text="#{schedule.action.edit}">編集</span>
+                    </a>
+                </td>
+            </tr>
+            </tbody>
+        </table>
+    </div>
+</th:block>
+</body>
+</html>

@@ -1,6 +1,7 @@
 package com.wkrepo.system.config;
 
 import com.wkrepo.system.interceptor.PermissionInterceptor;
+import com.wkrepo.system.interceptor.ScheduleCsrfInterceptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -17,6 +18,9 @@ public class WebMvcConfig implements WebMvcConfigurer {
     
     @Autowired
     private PermissionInterceptor permissionInterceptor;
+
+    @Autowired
+    private ScheduleCsrfInterceptor scheduleCsrfInterceptor;
 
     @Bean
     public LocaleResolver localeResolver() {
@@ -38,5 +42,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
         registry.addInterceptor(permissionInterceptor)
                 .addPathPatterns("/**")
                 .excludePathPatterns("/login", "/css/**", "/js/**", "/h2-console/**");
+        // 日程調整だけの CSRF 対策（POST などでトークンを確認する）
+        registry.addInterceptor(scheduleCsrfInterceptor)
+                .addPathPatterns("/schedule", "/schedule/**");
     }
 }

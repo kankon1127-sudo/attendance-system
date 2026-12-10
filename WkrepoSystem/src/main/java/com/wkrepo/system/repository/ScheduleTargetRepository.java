@@ -13,6 +13,8 @@ public interface ScheduleTargetRepository extends JpaRepository<ScheduleTarget, 
 
     List<ScheduleTarget> findByEventId(Long eventId);
 
+    List<ScheduleTarget> findByEventIdIn(Collection<Long> eventIds);
+
     boolean existsByEventIdAndUserId(Long eventId, Long userId);
 
     @Modifying

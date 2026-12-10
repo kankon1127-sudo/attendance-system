@@ -1,0 +1,181 @@
+package com.wkrepo.system.controller;
+
+import com.wkrepo.system.config.Messages;
+import com.wkrepo.system.dto.ScheduleForm;
+import com.wkrepo.system.entity.ScheduleEvent;
+import com.wkrepo.system.entity.ScheduleOption;
+import com.wkrepo.system.entity.User;
+import com.wkrepo.system.exception.ScheduleAccessException;
+import com.wkrepo.system.exception.ScheduleConfirmationRequiredException;
+import com.wkrepo.system.exception.ScheduleValidationException;
+import com.wkrepo.system.interceptor.ScheduleCsrfInterceptor;
+import com.wkrepo.system.service.ScheduleOptionParser;
+import com.wkrepo.system.service.ScheduleService;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
+import org.springframework.stereotype.Controller;
+import org.springframework.ui.Model;
+import org.springframework.web.bind.WebDataBinder;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.InitBinder;
+import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseBody;
+import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * 日程調整（ログインした社員用）：一覧・新規作成・編集。権限はすべて ScheduleService で確認する。
+ */
+@Controller
+@RequestMapping("/schedule")
+public class ScheduleController {
+
+    private static final String CURRENT_PAGE = "schedule";
+    private static final List<String> TABS = List.of("mine", "toAnswer", "ended");
+
+    private final ScheduleService scheduleService;
+    private final Messages messages;
+
+    public ScheduleController(ScheduleService scheduleService, Messages messages) {
+        this.scheduleService = scheduleService;
+        this.messages = messages;
+    }
+
+    /** 候補日時は最大 30 件。添字の大きい options[9999] で大量の行を作らせない */
+    @InitBinder("form")
+    void initBinder(WebDataBinder binder) {
+        binder.setAutoGrowCollectionLimit(64);
+        binder.setAllowedFields("title", "description", "deadline", "targetType", "targetUserIds", "confirmed",
+                "options[*].id", "options[*].date", "options[*].start", "options[*].end");
+    }
+
+    @ModelAttribute("scheduleCsrf")
+    public String csrfToken(HttpSession session) {
+        return ScheduleCsrfInterceptor.token(session);
+    }
+
+    @GetMapping
+    public String list(@RequestParam(name = "tab", required = false) String tab, HttpSession session, Model model) {
+        User user = currentUser(session);
+        ScheduleService.ListView view = scheduleService.list(user);
+        // List.of の contains(null) は NullPointerException になるので null を先に除く
+        String activeTab = tab != null && TABS.contains(tab) ? tab
+                : view.toAnswer().stream().anyMatch(ScheduleService.ListRow::needsMyAnswer) || view.mine().isEmpty()
+                ? "toAnswer" : "mine";
+        model.addAttribute("view", view);
+        model.addAttribute("activeTab", activeTab);
+        return page(model, user, "schedule-list");
+    }
+
+    @GetMapping("/new")
+    public String newForm(HttpSession session, Model model) {
+        ScheduleForm form = new ScheduleForm();
+        form.getOptions().add(new ScheduleForm.OptionRow());
+        return form(model, currentUser(session), form, null, Map.of());
+    }
+
+    @PostMapping
+    public String create(@ModelAttribute("form") ScheduleForm form, HttpSession session, Model model,
+                         RedirectAttributes redirect) {
+        User user = currentUser(session);
+        try {
+            scheduleService.create(user, form);
+        } catch (ScheduleValidationException e) {
+            return form(model, user, form, null, e.getErrors());
+        }
+        redirect.addFlashAttribute("message", messages.get("schedule.message.created"));
+        return "redirect:/schedule?tab=mine";
+    }
+
+    @GetMapping("/{id}/edit")
+    public String editForm(@PathVariable("id") Long id, HttpSession session, Model model) {
+        User user = currentUser(session);
+        ScheduleEvent event = scheduleService.requireEditable(id, user);
+        return form(model, user, scheduleService.toForm(event), event, Map.of());
+    }
+
+    @PostMapping("/{id}/edit")
+    public String update(@PathVariable("id") Long id, @ModelAttribute("form") ScheduleForm form, HttpSession session,
+                         Model model, RedirectAttributes redirect) {
+        User user = currentUser(session);
+        ScheduleEvent event = scheduleService.requireEditable(id, user);
+        try {
+            scheduleService.update(id, user, form);
+        } catch (ScheduleValidationException e) {
+            return form(model, user, form, event, e.getErrors());
+        } catch (ScheduleConfirmationRequiredException e) {
+            model.addAttribute("confirmation", e);
+            return form(model, user, form, event, Map.of());
+        }
+        redirect.addFlashAttribute("message", messages.get("schedule.message.updated"));
+        return "redirect:/schedule?tab=mine";
+    }
+
+    /** 候補日時の一括入力を解析する（画面の「読み込む」ボタン）。行の追加は画面側で行う */
+    @PostMapping("/options/parse")
+    @ResponseBody
+    public Map<String, Object> parseOptions(@RequestParam(name = "text", required = false) String text) {
+        ScheduleOptionParser.Result result = ScheduleOptionParser.parse(text, scheduleService.today());
+        List<Map<String, String>> options = result.options().stream().map(parsed -> Map.of(
+                "date", parsed.start().toLocalDate().toString(),
+                "start", parsed.start().toLocalTime().toString(),
+                "end", parsed.end() == null ? "" : parsed.end().toLocalTime().toString())).toList();
+        List<String> errors = result.errors().stream()
+                .map(error -> messages.get("schedule.form.bulkLineError", error.lineNumber(),
+                        error.line(), messages.get(error.messageKey())))
+                .toList();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("options", options);
+        body.put("errors", errors);
+        return body;
+    }
+
+    /** 権限なし（403）・存在しない（404）は専用の画面を、そのステータスで返す */
+    @ExceptionHandler(ScheduleAccessException.class)
+    public String accessDenied(ScheduleAccessException e, HttpSession session, HttpServletResponse response, Model model) {
+        response.setStatus(e.getStatus());
+        model.addAttribute("errorMessage", messages.get(e.getMessage()));
+        return page(model, currentUser(session), "schedule-error");
+    }
+
+    private String form(Model model, User user, ScheduleForm form, ScheduleEvent event,
+                        Map<String, ScheduleValidationException.FieldError> errors) {
+        Map<String, String> errorMessages = new LinkedHashMap<>();
+        errors.forEach((field, error) -> errorMessages.put(field, messages.get(error.messageKey(), error.args())));
+        Map<Long, ScheduleOption> existingOptions = event == null ? Map.of()
+                : scheduleService.options(event.getId()).stream()
+                .collect(Collectors.toMap(ScheduleOption::getId, Function.identity()));
+        model.addAttribute("form", form);
+        model.addAttribute("event", event);
+        model.addAttribute("errors", errorMessages);
+        model.addAttribute("existingOptions", existingOptions);
+        model.addAttribute("answerCounts", event == null ? Map.of() : scheduleService.answerCountsByOption(event.getId()));
+        model.addAttribute("memberGroups", scheduleService.memberGroups());
+        model.addAttribute("maxOptions", ScheduleService.MAX_OPTIONS);
+        model.addAttribute("titleMax", ScheduleService.TITLE_MAX);
+        model.addAttribute("descriptionMax", ScheduleService.DESCRIPTION_MAX);
+        model.addAttribute("today", scheduleService.today().toString());
+        return page(model, user, "schedule-form");
+    }
+
+    private static String page(Model model, User user, String view) {
+        model.addAttribute("user", user);
+        model.addAttribute("currentPage", CURRENT_PAGE);
+        return view;
+    }
+
+    /** ログインは PermissionInterceptor が確認済み */
+    private static User currentUser(HttpSession session) {
+        return (User) session.getAttribute("user");
+    }
+}

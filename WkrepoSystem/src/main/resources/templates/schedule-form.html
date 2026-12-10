@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="ja" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout :: layout(~{::head}, ~{::main-content}, 'schedule', '日程調整')}">
+<head th:fragment="head">
+    <title th:text="${#messages.msg('page.schedule') + ' - ' + #messages.msg('brand.name')}">日程調整</title>
+    <style>
+        .schedule-card { background: #fff; border-radius: 12px; padding: 20px; margin-bottom: 20px;
+                         box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08); max-width: 860px; }
+        .schedule-section { border-top: 1px solid #f1f5f9; padding-top: 16px; margin-top: 16px; }
+        .schedule-section-title { font-weight: 600; margin-bottom: 4px; }
+        .schedule-hint { font-size: 12px; color: #64748b; }
+        .badge-optional { font-weight: 400; color: #64748b; font-size: 12px; margin-left: 4px; }
+        .badge-required { font-weight: 400; color: #dc2626; font-size: 12px; margin-left: 4px; }
+        .option-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0;
+                      border-bottom: 1px dashed #e2e8f0; }
+        .option-row .form-control { width: auto; }
+        .option-row .option-date { min-width: 150px; }
+        .option-row .option-time { min-width: 110px; }
+        .option-row .option-existing { flex: 1 1 auto; font-weight: 500; }
+        .option-row .option-answered { font-size: 12px; color: #b45309; margin-left: 6px; font-weight: 400; }
+        .option-row .remove-option { margin-left: auto; }
+        .option-row .option-error { flex: 0 0 100%; }
+        .member-panel { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-top: 8px;
+                        max-height: 360px; overflow-y: auto; }
+        .member-group + .member-group { margin-top: 10px; }
+        .member-group-title { font-size: 13px; font-weight: 600; color: #334155; }
+        .member-list { display: flex; flex-wrap: wrap; gap: 4px 16px; padding-left: 4px; }
+        .bulk-box summary { cursor: pointer; color: #2563eb; font-size: 14px; }
+        .bulk-result { font-size: 13px; white-space: pre-line; }
+        @media (max-width: 767.98px) {
+            .option-row .option-date, .option-row .option-time { min-width: 0; flex: 1 1 40%; }
+            .option-row .remove-option { margin-left: 0; }
+        }
+    </style>
+</head>
+<body>
+<th:block th:fragment="main-content">
+    <div class="schedule-card">
+        <h5 class="mb-3" th:text="${event == null} ? #{schedule.form.newTitle} : #{schedule.form.editTitle}">日程調整の新規作成</h5>
+
+        <form method="post" id="scheduleForm" novalidate
+              th:action="${event == null} ? @{/schedule} : @{/schedule/{id}/edit(id=${event.id})}"
+              th:attr="data-max-options=${maxOptions},
+                       data-title-max=${titleMax},
+                       data-description-max=${descriptionMax},
+                       data-msg-title-required=#{schedule.error.titleRequired},
+                       data-msg-title-too-long=#{schedule.error.titleTooLong(${titleMax})},
+                       data-msg-description-too-long=#{schedule.error.descriptionTooLong(${descriptionMax})},
+                       data-msg-option-required=#{schedule.error.optionRequired},
+                       data-msg-option-too-many=#{schedule.error.optionTooMany(${maxOptions})},
+                       data-msg-option-incomplete=#{schedule.error.optionIncomplete},
+                       data-msg-option-end-before-start=#{schedule.error.optionEndBeforeStart},
+                       data-msg-option-duplicate=#{schedule.error.optionDuplicate},
+                       data-msg-targets-required=#{schedule.error.targetsRequired},
+                       data-msg-bulk-added=#{schedule.form.bulkAdded('{0}')},
+                       data-msg-network-error=#{common.networkError}">
+            <input type="hidden" name="_csrf" th:value="${scheduleCsrf}">
+
+            <!-- 回答済みのデータを削除する確認（サーバーで判定） -->
+            <div class="alert alert-warning" th:if="${confirmation != null}">
+                <div class="fw-semibold mb-1" th:text="#{schedule.confirm.title}">回答済みのデータが削除されます</div>
+                <div th:if="${confirmation.optionAnswerCount > 0}"
+                     th:text="#{schedule.confirm.options(${confirmation.optionAnswerCount})}">すでに 3 人が回答しています。</div>
+                <div th:if="${confirmation.removedMemberAnswerCount > 0}"
+                     th:text="#{schedule.confirm.members(${confirmation.removedMemberAnswerCount})}">1 人の回答も削除されます。</div>
+                <div class="d-flex gap-2 mt-2">
+                    <button type="submit" name="confirmed" value="true" class="btn btn-danger btn-sm"
+                            th:text="#{schedule.confirm.proceed}">削除して保存する</button>
+                    <a class="btn btn-outline-secondary btn-sm" th:href="@{/schedule/{id}/edit(id=${event.id})}"
+                       th:text="#{action.cancel}">キャンセル</a>
+                </div>
+            </div>
+
+            <div class="alert alert-danger" id="formErrorSummary" th:classappend="${errors.isEmpty()} ? 'd-none'"
+                 th:text="#{schedule.form.hasErrors}">入力内容を確認してください。</div>
+
+            <!-- タイトル・説明 -->
+            <div class="mb-3">
+                <label class="form-label" for="title">
+                    <span th:text="#{schedule.form.title}">タイトル</span><span class="badge-required" th:text="#{schedule.form.required}">必須</span>
+                </label>
+                <input type="text" class="form-control" id="title" name="title" th:value="${form.title}"
+                       th:attr="maxlength=${titleMax}" th:placeholder="#{schedule.form.titlePlaceholder}"
+                       th:classappend="${errors['title'] != null} ? 'is-invalid'">
+                <div class="invalid-feedback" data-error-for="title" th:text="${errors['title']}"></div>
+            </div>
+            <div class="mb-3">
+                <label class="form-label" for="description">
+                    <span th:text="#{schedule.form.description}">説明</span><span class="badge-optional" th:text="#{schedule.form.optional}">任意</span>
+                </label>
+                <textarea class="form-control" id="description" name="description" rows="3"
+                          th:attr="maxlength=${descriptionMax}" th:text="${form.description}"
+                          th:classappend="${errors['description'] != null} ? 'is-invalid'"></textarea>
+                <div class="invalid-feedback" data-error-for="description" th:text="${errors['description']}"></div>
+            </div>
+
+            <!-- 候補日時 -->
+            <div class="schedule-section">
+                <div class="d-flex justify-content-between align-items-baseline">
+                    <div class="schedule-section-title">
+                        <span th:text="#{schedule.form.options}">候補日時</span><span class="badge-required" th:text="#{schedule.form.required}">必須</span>
+                    </div>
+                    <span class="schedule-hint"><span id="optionCount">0</span> / <span th:text="${maxOptions}">30</span></span>
+                </div>
+                <div class="schedule-hint mb-1" th:text="#{schedule.form.optionsHint(${maxOptions})}">1〜30 件。終了時刻は任意です。</div>
+
+                <div id="optionRows">
+                    <div class="option-row" th:each="row, st : ${form.options}"
+                         th:with="existing=${row.id != null ? existingOptions[row.id] : null},
+                                  answered=${row.id != null ? answerCounts[row.id] : null}">
+                        <th:block th:if="${existing != null}">
+                            <input type="hidden" data-field="id" th:value="${row.id}">
+                            <span class="option-existing"
+                                  th:attr="data-key=${#temporals.format(existing.startAt, 'yyyy-MM-dd HH:mm') + '|' + (existing.endAt == null ? '' : #temporals.format(existing.endAt, 'HH:mm'))}">
+                                <span th:text="${@scheduleFormat.option(existing, #locale)}">12/18(金) 19:00〜</span>
+                                <span class="option-answered" th:if="${answered != null and answered > 0}"
+                                      th:text="#{schedule.form.answeredCount(${answered})}">3 人回答済み</span>
+                            </span>
+                        </th:block>
+                        <th:block th:if="${existing == null}">
+                            <input type="date" class="form-control form-control-sm option-date" data-field="date"
+                                   th:value="${row.date}" th:attr="aria-label=#{schedule.form.date}">
+                            <input type="time" class="form-control form-control-sm option-time" data-field="start"
+                                   th:value="${row.start}" th:attr="aria-label=#{schedule.form.start}">
+                            <span>〜</span>
+                            <input type="time" class="form-control form-control-sm option-time" data-field="end"
+                                   th:value="${row.end}" th:attr="aria-label=#{schedule.form.end}">
+                        </th:block>
+                        <button type="button" class="btn btn-outline-danger btn-sm remove-option" data-remove-option
+                                th:attr="aria-label=#{schedule.form.removeOption}">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                        <div class="invalid-feedback option-error" data-option-error
+                             th:classappend="${errors['options[' + st.index + ']'] != null} ? 'd-block'"
+                             th:text="${errors['options[' + st.index + ']']}"></div>
+                    </div>
+                </div>
+                <div class="invalid-feedback" data-error-for="options"
+                     th:classappend="${errors['options'] != null} ? 'd-block'" th:text="${errors['options']}"></div>
+
+                <button type="button" class="btn btn-outline-primary btn-sm mt-2" id="addOption">
+                    <i class="bi bi-plus-lg"></i> <span th:text="#{schedule.form.addOption}">候補を追加</span>
+                </button>
+
+                <details class="bulk-box mt-3">
+                    <summary th:text="#{schedule.form.bulk}">まとめて入力</summary>
+                    <div class="schedule-hint my-1" th:text="#{schedule.form.bulkHint}">1 行に 1 件。</div>
+                    <textarea class="form-control form-control-sm" id="bulkText" rows="4"
+                              placeholder="12/18(金) 19:00~&#10;12/19(土) 18:00~20:00"></textarea>
+                    <button type="button" class="btn btn-outline-secondary btn-sm mt-2" id="bulkApply"
+                            th:text="#{schedule.form.bulkApply}">読み込む</button>
+                    <div class="bulk-result mt-2" id="bulkResult"></div>
+                </details>
+            </div>
+
+            <!-- 回答締切 -->
+            <div class="schedule-section">
+                <label class="form-label schedule-section-title" for="deadline">
+                    <span th:text="#{schedule.form.deadline}">回答締切日</span><span class="badge-optional" th:text="#{schedule.form.optional}">任意</span>
+                </label>
+                <input type="date" class="form-control" id="deadline" name="deadline" style="max-width: 220px;"
+                       th:value="${form.deadline}" th:attr="min=${today}"
+                       th:classappend="${errors['deadline'] != null} ? 'is-invalid'">
+                <div class="invalid-feedback" data-error-for="deadline" th:text="${errors['deadline']}"></div>
+                <div class="schedule-hint mt-1" th:text="#{schedule.form.deadlineHint}">締切日の 23:59 まで回答できます。</div>
+            </div>
+
+            <!-- 参加対象 -->
+            <div class="schedule-section">
+                <div class="schedule-section-title" th:text="#{schedule.form.targets}">参加対象</div>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="targetType" id="targetAll" value="ALL"
+                           th:checked="${form.targetType != 'SELECTED'}">
+                    <label class="form-check-label" for="targetAll" th:text="#{schedule.form.targetAll}">全社員</label>
+                </div>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="targetType" id="targetSelected" value="SELECTED"
+                           th:checked="${form.targetType == 'SELECTED'}">
+                    <label class="form-check-label" for="targetSelected" th:text="#{schedule.form.targetSelected}">メンバーを指定</label>
+                </div>
+                <div class="member-panel" id="memberPanel" th:classappend="${form.targetType != 'SELECTED'} ? 'd-none'">
+                    <div class="schedule-hint mb-2" th:text="#{schedule.form.selectedCount('{0}')}"
+                         id="selectedCount" th:attr="data-template=#{schedule.form.selectedCount('{0}')}">0 人選択中</div>
+                    <div class="member-group" th:each="group, gs : ${memberGroups}">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" data-group-toggle
+                                   th:id="${'group-' + gs.index}">
+                            <label class="form-check-label member-group-title" th:for="${'group-' + gs.index}"
+                                   th:text="${group.department().isEmpty()} ? #{schedule.form.noDepartment} : ${group.department()}">開発部</label>
+                        </div>
+                        <div class="member-list">
+                            <div class="form-check" th:each="member : ${group.members()}">
+                                <input class="form-check-input" type="checkbox" name="targetUserIds"
+                                       th:value="${member.id}" th:id="${'member-' + member.id}"
+                                       th:checked="${#lists.contains(form.targetUserIds, member.id)}">
+                                <label class="form-check-label" th:for="${'member-' + member.id}" th:text="${member.name}">山田</label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="invalid-feedback" data-error-for="targets"
+                     th:classappend="${errors['targets'] != null} ? 'd-block'" th:text="${errors['targets']}"></div>
+            </div>
+
+            <div class="schedule-section d-flex gap-2">
+                <button type="submit" class="btn btn-primary"
+                        th:text="${event == null} ? #{schedule.form.create} : #{schedule.form.save}">作成する</button>
+                <a href="/schedule" class="btn btn-outline-secondary" th:text="#{action.cancel}">キャンセル</a>
+            </div>
+        </form>
+    </div>
+
+    <!-- 「候補を追加」で増やす行 -->
+    <template id="optionRowTemplate">
+        <div class="option-row">
+            <input type="date" class="form-control form-control-sm option-date" data-field="date"
+                   th:attr="aria-label=#{schedule.form.date}">
+            <input type="time" class="form-control form-control-sm option-time" data-field="start"
+                   th:attr="aria-label=#{schedule.form.start}">
+            <span>〜</span>
+            <input type="time" class="form-control form-control-sm option-time" data-field="end"
+                   th:attr="aria-label=#{schedule.form.end}">
+            <button type="button" class="btn btn-outline-danger btn-sm remove-option" data-remove-option
+                    th:attr="aria-label=#{schedule.form.removeOption}">
+                <i class="bi bi-trash"></i>
+            </button>
+            <div class="invalid-feedback option-error" data-option-error></div>
+        </div>
+    </template>
+
+    <script th:inline="javascript">
+        (function () {
+            var form = document.getElementById('scheduleForm');
+            var rows = document.getElementById('optionRows');
+            var template = document.getElementById('optionRowTemplate');
+            var addButton = document.getElementById('addOption');
+            var maxOptions = parseInt(form.dataset.maxOptions, 10);
+            var csrfToken = /*[[${scheduleCsrf}]]*/ '';
+
+            function msg(name) { return form.dataset['msg' + name] || ''; }
+
+            function optionRows() { return Array.prototype.slice.call(rows.querySelectorAll('.option-row')); }
+
+            function isBlankNewRow(row) {
+                return !row.querySelector('[data-field="id"]')
+                        && Array.prototype.every.call(row.querySelectorAll('[data-field]'), function (input) { return !input.value; });
+            }
+
+            function refreshCount() {
+                var count = optionRows().filter(function (row) { return !isBlankNewRow(row); }).length;
+                document.getElementById('optionCount').textContent = count;
+                addButton.disabled = optionRows().length >= maxOptions;
+            }
+
+            function addRow(values) {
+                var row = template.content.firstElementChild.cloneNode(true);
+                if (values) {
+                    row.querySelector('[data-field="date"]').value = values.date || '';
+                    row.querySelector('[data-field="start"]').value = values.start || '';
+                    row.querySelector('[data-field="end"]').value = values.end || '';
+                }
+                rows.appendChild(row);
+                refreshCount();
+                return row;
+            }
+
+            addButton.addEventListener('click', function () {
+                addRow().querySelector('[data-field="date"]').focus();
+            });
+            rows.addEventListener('click', function (event) {
+                var button = event.target.closest('[data-remove-option]');
+                if (!button) return;
+                button.closest('.option-row').remove();
+                refreshCount();
+            });
+            rows.addEventListener('input', refreshCount);
+
+            // まとめて入力：サーバーで解析して行を追加する
+            document.getElementById('bulkApply').addEventListener('click', function () {
+                var text = document.getElementById('bulkText').value;
+                var result = document.getElementById('bulkResult');
+                result.textContent = '';
+                result.className = 'bulk-result mt-2';
+                fetch('/schedule/options/parse', {
+                    method: 'POST',
+                    headers: { 'X-CSRF-Token': csrfToken },
+                    body: new URLSearchParams({ text: text }),
+                    credentials: 'same-origin'
+                }).then(function (response) {
+                    if (!response.ok) throw new Error('HTTP ' + response.status);
+                    return response.json();
+                }).then(function (data) {
+                    optionRows().filter(isBlankNewRow).forEach(function (row) { row.remove(); });
+                    var added = 0;
+                    var messages = data.errors.slice();
+                    data.options.forEach(function (option) {
+                        if (optionRows().length >= maxOptions) return;
+                        addRow(option);
+                        added++;
+                    });
+                    if (added < data.options.length) messages.push(msg('OptionTooMany'));
+                    messages.unshift(msg('BulkAdded').replace('{0}', added));
+                    result.textContent = messages.join('\n');
+                    result.classList.add(messages.length > 1 ? 'text-danger' : 'text-success');
+                    if (messages.length === 1) document.getElementById('bulkText').value = '';
+                    refreshCount();
+                }).catch(function () {
+                    result.textContent = msg('NetworkError');
+                    result.classList.add('text-danger');
+                });
+            });
+
+            // 参加対象：指定のときだけメンバーを表示。部署ごとの一括選択と選択人数
+            var memberPanel = document.getElementById('memberPanel');
+            var selectedCount = document.getElementById('selectedCount');
+            function refreshMembers() {
+                memberPanel.classList.toggle('d-none', !document.getElementById('targetSelected').checked);
+                var checked = memberPanel.querySelectorAll('input[name="targetUserIds"]:checked').length;
+                selectedCount.textContent = selectedCount.dataset.template.replace('{0}', checked);
+                memberPanel.querySelectorAll('.member-group').forEach(function (group) {
+                    var boxes = group.querySelectorAll('input[name="targetUserIds"]');
+                    var on = group.querySelectorAll('input[name="targetUserIds"]:checked').length;
+                    var toggle = group.querySelector('[data-group-toggle]');
+                    toggle.checked = boxes.length > 0 && on === boxes.length;
+                    toggle.indeterminate = on > 0 && on < boxes.length;
+                });
+            }
+            form.querySelectorAll('input[name="targetType"]').forEach(function (radio) {
+                radio.addEventListener('change', refreshMembers);
+            });
+            memberPanel.addEventListener('change', function (event) {
+                if (event.target.matches('[data-group-toggle]')) {
+                    event.target.closest('.member-group').querySelectorAll('input[name="targetUserIds"]')
+                            .forEach(function (box) { box.checked = event.target.checked; });
+                }
+                refreshMembers();
+            });
+
+            // 入力チェック（サーバーでも同じチェックをする）。エラーは入力欄の下に出す
+            function setError(field, message) {
+                var feedback = form.querySelector('[data-error-for="' + field + '"]');
+                var input = form.querySelector('[name="' + field + '"]');
+                feedback.textContent = message || '';
+                feedback.classList.toggle('d-block', !!message);
+                if (input && input.type !== 'radio') input.classList.toggle('is-invalid', !!message);
+            }
+            function setRowError(row, message) {
+                var feedback = row.querySelector('[data-option-error]');
+                feedback.textContent = message || '';
+                feedback.classList.toggle('d-block', !!message);
+            }
+            function length(text) { return Array.from(text).length; }
+
+            function validate() {
+                var ok = true;
+                var title = form.elements.namedItem('title').value.trim();
+                var titleError = !title ? msg('TitleRequired')
+                        : length(title) > parseInt(form.dataset.titleMax, 10) ? msg('TitleTooLong') : '';
+                setError('title', titleError);
+                var description = form.elements.namedItem('description').value.trim();
+                var descriptionError = length(description) > parseInt(form.dataset.descriptionMax, 10) ? msg('DescriptionTooLong') : '';
+                setError('description', descriptionError);
+                ok = ok && !titleError && !descriptionError;
+
+                var seen = {};
+                var count = 0;
+                optionRows().forEach(function (row) {
+                    setRowError(row, '');
+                    if (isBlankNewRow(row)) return;
+                    var key;
+                    var existing = row.querySelector('[data-key]');
+                    if (existing) {
+                        key = existing.dataset.key;
+                    } else {
+                        var date = row.querySelector('[data-field="date"]').value;
+                        var start = row.querySelector('[data-field="start"]').value.substring(0, 5);
+                        var end = row.querySelector('[data-field="end"]').value.substring(0, 5);
+                        if (!date || !start) { setRowError(row, msg('OptionIncomplete')); ok = false; return; }
+                        if (end && end <= start) { setRowError(row, msg('OptionEndBeforeStart')); ok = false; return; }
+                        key = date + ' ' + start + '|' + end;
+                    }
+                    count++;
+                    if (seen[key]) { setRowError(row, msg('OptionDuplicate')); ok = false; }
+                    seen[key] = true;
+                });
+                var optionsError = count === 0 && ok ? msg('OptionRequired') : count > maxOptions ? msg('OptionTooMany') : '';
+                setError('options', optionsError);
+                ok = ok && !optionsError;
+
+                var targetsError = document.getElementById('targetSelected').checked
+                        && !memberPanel.querySelector('input[name="targetUserIds"]:checked') ? msg('TargetsRequired') : '';
+                setError('targets', targetsError);
+                return ok && !targetsError;
+            }
+
+            form.addEventListener('submit', function (event) {
+                if (!validate()) {
+                    event.preventDefault();
+                    document.getElementById('formErrorSummary').classList.remove('d-none');
+                    var first = form.querySelector('.is-invalid, .invalid-feedback.d-block');
+                    if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    return;
+                }
+                // 送信直前に行の順で名前を付け直す（options[0].date など）
+                optionRows().forEach(function (row, index) {
+                    row.querySelectorAll('[data-field]').forEach(function (input) {
+                        input.name = 'options[' + index + '].' + input.dataset.field;
+                    });
+                });
+            });
+
+            refreshCount();
+            refreshMembers();
+        }());
+    </script>
+</th:block>
+</body>
+</html>

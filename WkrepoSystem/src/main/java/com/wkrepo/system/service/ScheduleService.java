@@ -1,0 +1,530 @@
+package com.wkrepo.system.service;
+
+import com.wkrepo.system.dto.ScheduleForm;
+import com.wkrepo.system.entity.ScheduleAnswer;
+import com.wkrepo.system.entity.ScheduleEvent;
+import com.wkrepo.system.entity.ScheduleOption;
+import com.wkrepo.system.entity.ScheduleResponse;
+import com.wkrepo.system.entity.ScheduleTarget;
+import com.wkrepo.system.entity.User;
+import com.wkrepo.system.enums.ScheduleStatus;
+import com.wkrepo.system.enums.ScheduleTargetType;
+import com.wkrepo.system.exception.ScheduleAccessException;
+import com.wkrepo.system.exception.ScheduleConfirmationRequiredException;
+import com.wkrepo.system.exception.ScheduleValidationException;
+import com.wkrepo.system.exception.ScheduleValidationException.FieldError;
+import com.wkrepo.system.repository.ScheduleAnswerRepository;
+import com.wkrepo.system.repository.ScheduleEventRepository;
+import com.wkrepo.system.repository.ScheduleOptionRepository;
+import com.wkrepo.system.repository.ScheduleResponseRepository;
+import com.wkrepo.system.repository.ScheduleTargetRepository;
+import com.wkrepo.system.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * 日程調整（候補日時を出し、○△× で回答してもらい、日時を確定する）。勤怠のテーブルとは独立している。
+ * <ul>
+ *   <li>参加対象：全社員（在職中）または指定メンバー。作成者は対象外でも回答できるが、回答すべき人数には数えない</li>
+ *   <li>見られる人：作成者・参加対象・ADMIN。編集できるのは作成者だけ（受付中のときのみ）</li>
+ *   <li>日時は日本時間（Asia/Tokyo）で扱う。締切は締切日の 23:59:59</li>
+ * </ul>
+ */
+@Service
+public class ScheduleService {
+
+    public static final ZoneId ZONE = ZoneId.of("Asia/Tokyo");
+    public static final int TITLE_MAX = 100;
+    public static final int DESCRIPTION_MAX = 1000;
+    public static final int MAX_OPTIONS = 30;
+    private static final LocalTime DEADLINE_TIME = LocalTime.of(23, 59, 59);
+
+    private final ScheduleEventRepository eventRepository;
+    private final ScheduleOptionRepository optionRepository;
+    private final ScheduleTargetRepository targetRepository;
+    private final ScheduleResponseRepository responseRepository;
+    private final ScheduleAnswerRepository answerRepository;
+    private final UserRepository userRepository;
+    private final Clock clock;
+
+    @Autowired
+    public ScheduleService(ScheduleEventRepository eventRepository, ScheduleOptionRepository optionRepository,
+                           ScheduleTargetRepository targetRepository, ScheduleResponseRepository responseRepository,
+                           ScheduleAnswerRepository answerRepository, UserRepository userRepository) {
+        this(eventRepository, optionRepository, targetRepository, responseRepository, answerRepository, userRepository,
+                Clock.system(ZONE));
+    }
+
+    ScheduleService(ScheduleEventRepository eventRepository, ScheduleOptionRepository optionRepository,
+                    ScheduleTargetRepository targetRepository, ScheduleResponseRepository responseRepository,
+                    ScheduleAnswerRepository answerRepository, UserRepository userRepository, Clock clock) {
+        this.eventRepository = eventRepository;
+        this.optionRepository = optionRepository;
+        this.targetRepository = targetRepository;
+        this.responseRepository = responseRepository;
+        this.answerRepository = answerRepository;
+        this.userRepository = userRepository;
+        this.clock = clock.withZone(ZONE);
+    }
+
+    /** 日本時間の現在日時 */
+    public LocalDateTime now() {
+        return LocalDateTime.now(clock);
+    }
+
+    public LocalDate today() {
+        return LocalDate.now(clock);
+    }
+
+    // ------------------------------------------------------------------ 取得・権限
+
+    public ScheduleEvent get(Long id) {
+        return id == null ? null : eventRepository.findById(id).orElse(null);
+    }
+
+    public static boolean isAdmin(User user) {
+        return user != null && "ADMIN".equals(user.getRole());
+    }
+
+    public static boolean isCreator(ScheduleEvent event, User user) {
+        return user != null && Objects.equals(event.getCreatorId(), user.getId());
+    }
+
+    /** 参加対象（回答すべき人）か。全社員向けなら在職中の全員、指定なら指定メンバー */
+    public boolean isMember(ScheduleEvent event, User user) {
+        if (user == null || user.getId() == null || "INACTIVE".equals(user.getStatus())) {
+            return false;
+        }
+        return event.getTargetType() == ScheduleTargetType.ALL
+                || targetRepository.existsByEventIdAndUserId(event.getId(), user.getId());
+    }
+
+    public boolean canView(ScheduleEvent event, User user) {
+        return isCreator(event, user) || isAdmin(user) || isMember(event, user);
+    }
+
+    /** 見られるイベントを返す。ない → 404、見られない → 403 */
+    public ScheduleEvent requireViewable(Long id, User user) {
+        ScheduleEvent event = get(id);
+        if (event == null) {
+            throw ScheduleAccessException.notFound();
+        }
+        if (!canView(event, user)) {
+            throw ScheduleAccessException.forbidden("schedule.error.viewForbidden");
+        }
+        return event;
+    }
+
+    /** 編集できるイベントを返す。作成者以外（ADMIN を含む）・確定済み・終了済みは 403 */
+    public ScheduleEvent requireEditable(Long id, User user) {
+        ScheduleEvent event = requireViewable(id, user);
+        if (!isCreator(event, user)) {
+            throw ScheduleAccessException.forbidden("schedule.error.editForbidden");
+        }
+        if (!event.isOpen()) {
+            throw ScheduleAccessException.forbidden("schedule.error.readOnly");
+        }
+        return event;
+    }
+
+    public boolean isPastDeadline(ScheduleEvent event) {
+        return event.getDeadlineAt() != null && now().isAfter(event.getDeadlineAt());
+    }
+
+    public List<ScheduleOption> options(Long eventId) {
+        return optionRepository.findByEventIdOrderBySortOrderAscIdAsc(eventId);
+    }
+
+    /** 候補日時ごとの回答人数（編集画面で「N 人回答済み」を出す） */
+    public Map<Long, Long> answerCountsByOption(Long eventId) {
+        List<Long> responseIds = responseRepository.findByEventIdOrderByCreatedAtAscIdAsc(eventId).stream()
+                .map(ScheduleResponse::getId).toList();
+        if (responseIds.isEmpty()) {
+            return Map.of();
+        }
+        return answerRepository.findByResponseIdIn(responseIds).stream()
+                .collect(Collectors.groupingBy(ScheduleAnswer::getOptionId, Collectors.counting()));
+    }
+
+    // ------------------------------------------------------------------ 一覧
+
+    /** 一覧の 1 行 */
+    public record ListRow(ScheduleEvent event, String creatorName, int answeredCount, int expectedCount,
+                          boolean member, boolean answeredByMe, boolean needsMyAnswer, boolean pastDeadline) {
+    }
+
+    /** 一覧の 3 つのタブ：自分が作成（受付中）・回答する（受付中）・終了（確定済み・終了） */
+    public record ListView(List<ListRow> mine, List<ListRow> toAnswer, List<ListRow> ended) {
+
+        public long pendingCount() {
+            return mine.stream().filter(ListRow::needsMyAnswer).count()
+                    + toAnswer.stream().filter(ListRow::needsMyAnswer).count();
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public ListView list(User user) {
+        List<ScheduleEvent> events = isAdmin(user)
+                ? eventRepository.findAllByOrderByCreatedAtDescIdDesc()
+                : eventRepository.findVisibleTo(user.getId(), ScheduleTargetType.ALL);
+        List<ListRow> rows = rows(events, user);
+        Comparator<ListRow> toAnswerOrder = Comparator.comparing((ListRow row) -> !row.needsMyAnswer())
+                .thenComparing(row -> row.event().getDeadlineAt(), Comparator.nullsLast(Comparator.naturalOrder()));
+        return new ListView(
+                rows.stream().filter(row -> row.event().isOpen() && isCreator(row.event(), user)).toList(),
+                rows.stream().filter(row -> row.event().isOpen() && !isCreator(row.event(), user))
+                        .sorted(toAnswerOrder).toList(),
+                rows.stream().filter(row -> !row.event().isOpen())
+                        .sorted(Comparator.comparing((ListRow row) -> row.event().getUpdatedAt(),
+                                Comparator.nullsLast(Comparator.reverseOrder())))
+                        .toList());
+    }
+
+    /** メニューのバッジ：締切前の受付中イベントで、自分が参加対象なのに未回答（追加された候補日時が未回答も含む）の件数 */
+    @Transactional(readOnly = true)
+    public long pendingCount(User user) {
+        if (user == null || user.getId() == null) {
+            return 0;
+        }
+        List<ScheduleEvent> open = eventRepository.findVisibleTo(user.getId(), ScheduleTargetType.ALL).stream()
+                .filter(ScheduleEvent::isOpen)
+                .filter(event -> !isPastDeadline(event))
+                .toList();
+        return rows(open, user).stream().filter(ListRow::needsMyAnswer).count();
+    }
+
+    private List<ListRow> rows(List<ScheduleEvent> events, User user) {
+        if (events.isEmpty()) {
+            return List.of();
+        }
+        List<Long> eventIds = events.stream().map(ScheduleEvent::getId).toList();
+        Map<Long, User> users = userRepository.findAll().stream().collect(Collectors.toMap(User::getId, Function.identity()));
+        Set<Long> activeIds = activeIds(users.values());
+        Map<Long, Set<Long>> targets = targetRepository.findByEventIdIn(eventIds).stream()
+                .collect(Collectors.groupingBy(ScheduleTarget::getEventId,
+                        Collectors.mapping(ScheduleTarget::getUserId, Collectors.toSet())));
+        Map<Long, Set<Long>> optionIds = optionRepository.findByEventIdIn(eventIds).stream()
+                .collect(Collectors.groupingBy(ScheduleOption::getEventId,
+                        Collectors.mapping(ScheduleOption::getId, Collectors.toSet())));
+        Map<Long, List<ScheduleResponse>> responses = responseRepository.findByEventIdIn(eventIds).stream()
+                .collect(Collectors.groupingBy(ScheduleResponse::getEventId));
+        List<Long> myResponseIds = responses.values().stream().flatMap(List::stream)
+                .filter(response -> Objects.equals(response.getUserId(), user.getId()))
+                .map(ScheduleResponse::getId).toList();
+        Map<Long, Set<Long>> myAnsweredOptions = myResponseIds.isEmpty() ? Map.of()
+                : answerRepository.findByResponseIdIn(myResponseIds).stream()
+                .collect(Collectors.groupingBy(ScheduleAnswer::getResponseId,
+                        Collectors.mapping(ScheduleAnswer::getOptionId, Collectors.toSet())));
+
+        List<ListRow> rows = new ArrayList<>();
+        for (ScheduleEvent event : events) {
+            Set<Long> members = memberIds(event, activeIds, targets.getOrDefault(event.getId(), Set.of()));
+            List<ScheduleResponse> eventResponses = responses.getOrDefault(event.getId(), List.of());
+            int answered = (int) eventResponses.stream()
+                    .filter(response -> response.getUserId() != null && members.contains(response.getUserId()))
+                    .count();
+            ScheduleResponse mine = eventResponses.stream()
+                    .filter(response -> Objects.equals(response.getUserId(), user.getId()))
+                    .findFirst().orElse(null);
+            boolean member = members.contains(user.getId());
+            boolean pastDeadline = isPastDeadline(event);
+            boolean answeredAll = mine != null && myAnsweredOptions.getOrDefault(mine.getId(), Set.of())
+                    .containsAll(optionIds.getOrDefault(event.getId(), Set.of()));
+            boolean needsMyAnswer = event.isOpen() && !pastDeadline && member && !answeredAll;
+            User creator = users.get(event.getCreatorId());
+            rows.add(new ListRow(event, creator == null ? "" : creator.getName(), answered, members.size(),
+                    member, mine != null, needsMyAnswer, pastDeadline));
+        }
+        return rows;
+    }
+
+    private static Set<Long> activeIds(Collection<User> users) {
+        return users.stream().filter(user -> !"INACTIVE".equals(user.getStatus()))
+                .map(User::getId).collect(Collectors.toSet());
+    }
+
+    /** 回答すべき人（在職中に限る） */
+    private static Set<Long> memberIds(ScheduleEvent event, Set<Long> activeIds, Set<Long> targetIds) {
+        if (event.getTargetType() == ScheduleTargetType.ALL) {
+            return activeIds;
+        }
+        Set<Long> members = new HashSet<>(targetIds);
+        members.retainAll(activeIds);
+        return members;
+    }
+
+    // ------------------------------------------------------------------ 作成・編集
+
+    /** 参加メンバーの選択肢（在職中の全社員を部署ごとに） */
+    public record MemberGroup(String department, List<User> members) {
+    }
+
+    public List<MemberGroup> memberGroups() {
+        Map<String, List<User>> groups = userRepository.findAll().stream()
+                .filter(user -> !"INACTIVE".equals(user.getStatus()))
+                .sorted(Comparator.comparing((User user) -> user.getDepartment() == null || user.getDepartment().isBlank())
+                        .thenComparing(user -> Objects.toString(user.getDepartment(), ""))
+                        .thenComparing(user -> Objects.toString(user.getEmployeeId(), "")))
+                .collect(Collectors.groupingBy(user -> Objects.toString(user.getDepartment(), "").strip(),
+                        LinkedHashMap::new, Collectors.toList()));
+        return groups.entrySet().stream().map(entry -> new MemberGroup(entry.getKey(), entry.getValue())).toList();
+    }
+
+    public ScheduleForm toForm(ScheduleEvent event) {
+        ScheduleForm form = new ScheduleForm();
+        form.setTitle(event.getTitle());
+        form.setDescription(event.getDescription());
+        form.setDeadline(event.getDeadlineAt() == null ? null : event.getDeadlineAt().toLocalDate().toString());
+        form.setTargetType(event.getTargetType().name());
+        form.setTargetUserIds(targetRepository.findByEventId(event.getId()).stream()
+                .map(ScheduleTarget::getUserId).collect(Collectors.toCollection(ArrayList::new)));
+        form.setOptions(options(event.getId()).stream()
+                .map(option -> ScheduleForm.OptionRow.existing(option.getId()))
+                .collect(Collectors.toCollection(ArrayList::new)));
+        return form;
+    }
+
+    @Transactional
+    public ScheduleEvent create(User creator, ScheduleForm form) {
+        Validated input = validate(form, null, List.of());
+        ScheduleEvent event = new ScheduleEvent();
+        event.setCreatorId(creator.getId());
+        event.setStatus(ScheduleStatus.OPEN);
+        input.applyTo(event);
+        event = eventRepository.save(event);
+        saveTargets(event.getId(), input);
+        saveOptions(event.getId(), List.of(), input.newSlots());
+        return event;
+    }
+
+    /**
+     * 編集。回答済みの候補日時を削除する、または参加対象から外れて回答が消える人がいる場合は、
+     * 確認（form.confirmed）がなければ {@link ScheduleConfirmationRequiredException} を投げて何も変えない。
+     */
+    @Transactional
+    public ScheduleEvent update(Long id, User user, ScheduleForm form) {
+        ScheduleEvent event = requireEditable(id, user);
+        List<ScheduleOption> existing = options(id);
+        Validated input = validate(form, event, existing);
+
+        Set<Long> removedOptionIds = existing.stream().map(ScheduleOption::getId)
+                .filter(optionId -> !input.keptOptionIds().contains(optionId))
+                .collect(Collectors.toSet());
+        List<ScheduleResponse> responses = responseRepository.findByEventIdOrderByCreatedAtAscIdAsc(id);
+        Map<Long, List<ScheduleAnswer>> answersByResponse = responses.isEmpty() ? Map.of()
+                : answerRepository.findByResponseIdIn(responses.stream().map(ScheduleResponse::getId).toList()).stream()
+                .collect(Collectors.groupingBy(ScheduleAnswer::getResponseId));
+        long optionAnswerCount = responses.stream()
+                .filter(response -> answersByResponse.getOrDefault(response.getId(), List.of()).stream()
+                        .anyMatch(answer -> removedOptionIds.contains(answer.getOptionId())))
+                .count();
+
+        // 指定メンバーから外れる在職中の社員の回答（作成者自身の回答は残す）
+        Set<Long> activeIds = activeIds(userRepository.findAll());
+        List<ScheduleResponse> removedResponses = input.targetType() == ScheduleTargetType.ALL ? List.of()
+                : responses.stream()
+                .filter(response -> response.getUserId() != null
+                        && !response.getUserId().equals(event.getCreatorId())
+                        && activeIds.contains(response.getUserId())
+                        && !input.targetIds().contains(response.getUserId()))
+                .toList();
+
+        if ((optionAnswerCount > 0 || !removedResponses.isEmpty()) && !form.isConfirmed()) {
+            throw new ScheduleConfirmationRequiredException(optionAnswerCount, removedResponses.size());
+        }
+
+        for (Long optionId : removedOptionIds) {
+            answerRepository.deleteByOptionId(optionId);
+        }
+        optionRepository.deleteAllById(removedOptionIds);
+        for (ScheduleResponse response : removedResponses) {
+            answerRepository.deleteByResponseId(response.getId());
+        }
+        responseRepository.deleteAllInBatch(removedResponses);
+
+        targetRepository.deleteByEventId(id);
+        saveTargets(id, input);
+        List<ScheduleOption> kept = existing.stream().filter(option -> !removedOptionIds.contains(option.getId())).toList();
+        saveOptions(id, kept, input.newSlots());
+
+        input.applyTo(event);
+        return eventRepository.save(event);
+    }
+
+    private void saveTargets(Long eventId, Validated input) {
+        if (input.targetType() == ScheduleTargetType.SELECTED) {
+            targetRepository.saveAll(input.targetIds().stream().map(userId -> new ScheduleTarget(eventId, userId)).toList());
+        }
+    }
+
+    /** 既存の候補日時と新しい候補日時を、日時の順に並べ直して保存する */
+    private void saveOptions(Long eventId, List<ScheduleOption> kept, List<Slot> newSlots) {
+        List<ScheduleOption> all = new ArrayList<>(kept);
+        newSlots.forEach(slot -> all.add(new ScheduleOption(eventId, slot.start(), slot.end(), 0)));
+        all.sort(Comparator.comparing(ScheduleOption::getStartAt)
+                .thenComparing(ScheduleOption::getEndAt, Comparator.nullsFirst(Comparator.naturalOrder())));
+        for (int i = 0; i < all.size(); i++) {
+            all.get(i).setSortOrder(i);
+        }
+        optionRepository.saveAll(all);
+    }
+
+    // ------------------------------------------------------------------ 入力チェック
+
+    /** 候補日時（終了は null あり） */
+    record Slot(LocalDateTime start, LocalDateTime end) {
+    }
+
+    /** 検証済みの入力 */
+    private record Validated(String title, String description, LocalDateTime deadlineAt, ScheduleTargetType targetType,
+                             Set<Long> targetIds, Set<Long> keptOptionIds, List<Slot> newSlots) {
+
+        void applyTo(ScheduleEvent event) {
+            event.setTitle(title);
+            event.setDescription(description);
+            event.setDeadlineAt(deadlineAt);
+            event.setTargetType(targetType);
+        }
+    }
+
+    private Validated validate(ScheduleForm form, ScheduleEvent existing, List<ScheduleOption> existingOptions) {
+        Map<String, FieldError> errors = new LinkedHashMap<>();
+
+        String title = strip(form.getTitle());
+        if (title == null) {
+            errors.put("title", new FieldError("schedule.error.titleRequired", new Object[0]));
+        } else if (length(title) > TITLE_MAX) {
+            errors.put("title", new FieldError("schedule.error.titleTooLong", new Object[]{TITLE_MAX}));
+        }
+
+        String description = strip(form.getDescription());
+        if (description != null && length(description) > DESCRIPTION_MAX) {
+            errors.put("description", new FieldError("schedule.error.descriptionTooLong", new Object[]{DESCRIPTION_MAX}));
+        }
+
+        LocalDateTime deadlineAt = null;
+        String deadline = strip(form.getDeadline());
+        if (deadline != null) {
+            try {
+                LocalDate date = LocalDate.parse(deadline);
+                deadlineAt = date.atTime(DEADLINE_TIME);
+                boolean changed = existing == null || !deadlineAt.equals(existing.getDeadlineAt());
+                if (changed && date.isBefore(today())) {
+                    errors.put("deadline", new FieldError("schedule.error.deadlinePast", new Object[0]));
+                }
+            } catch (DateTimeParseException e) {
+                errors.put("deadline", new FieldError("schedule.error.deadlineInvalid", new Object[0]));
+            }
+        }
+
+        ScheduleTargetType targetType = "SELECTED".equals(form.getTargetType())
+                ? ScheduleTargetType.SELECTED : ScheduleTargetType.ALL;
+        Set<Long> targetIds = new LinkedHashSet<>();
+        if (targetType == ScheduleTargetType.SELECTED) {
+            Set<Long> activeIds = activeIds(userRepository.findAll());
+            form.getTargetUserIds().stream().filter(Objects::nonNull).filter(activeIds::contains).forEach(targetIds::add);
+            if (targetIds.isEmpty()) {
+                errors.put("targets", new FieldError("schedule.error.targetsRequired", new Object[0]));
+            }
+        }
+
+        Map<Long, ScheduleOption> existingById = existingOptions.stream()
+                .collect(Collectors.toMap(ScheduleOption::getId, Function.identity()));
+        Set<Long> keptOptionIds = new LinkedHashSet<>();
+        List<Slot> newSlots = new ArrayList<>();
+        Map<Slot, Integer> seen = new HashMap<>();
+        List<ScheduleForm.OptionRow> rows = form.getOptions();
+        for (int i = 0; i < rows.size(); i++) {
+            ScheduleForm.OptionRow row = rows.get(i);
+            if (row == null || row.isBlank()) {
+                continue;
+            }
+            Slot slot;
+            if (row.getId() != null) {
+                ScheduleOption option = existingById.get(row.getId());
+                if (option == null || !keptOptionIds.add(option.getId())) {
+                    continue; // 他のイベントの ID や同じ行の二重送信は無視する
+                }
+                slot = new Slot(option.getStartAt(), option.getEndAt());
+            } else {
+                slot = parseRow(row, i, errors);
+                if (slot == null) {
+                    continue;
+                }
+                newSlots.add(slot);
+            }
+            if (seen.putIfAbsent(slot, i) != null) {
+                errors.put("options[" + i + "]", new FieldError("schedule.error.optionDuplicate", new Object[0]));
+            }
+        }
+        int count = keptOptionIds.size() + newSlots.size();
+        if (count == 0 && errors.keySet().stream().noneMatch(key -> key.startsWith("options["))) {
+            errors.put("options", new FieldError("schedule.error.optionRequired", new Object[0]));
+        } else if (count > MAX_OPTIONS) {
+            errors.put("options", new FieldError("schedule.error.optionTooMany", new Object[]{MAX_OPTIONS}));
+        }
+
+        if (!errors.isEmpty()) {
+            throw new ScheduleValidationException(errors);
+        }
+        return new Validated(title, description, deadlineAt, targetType, targetIds, keptOptionIds, newSlots);
+    }
+
+    private static Slot parseRow(ScheduleForm.OptionRow row, int index, Map<String, FieldError> errors) {
+        String key = "options[" + index + "]";
+        String date = strip(row.getDate());
+        String start = strip(row.getStart());
+        String end = strip(row.getEnd());
+        if (date == null || start == null) {
+            errors.put(key, new FieldError("schedule.error.optionIncomplete", new Object[0]));
+            return null;
+        }
+        try {
+            LocalDate day = LocalDate.parse(date);
+            LocalDateTime startAt = day.atTime(LocalTime.parse(start));
+            LocalDateTime endAt = end == null ? null : day.atTime(LocalTime.parse(end));
+            if (endAt != null && !endAt.isAfter(startAt)) {
+                errors.put(key, new FieldError("schedule.error.optionEndBeforeStart", new Object[0]));
+                return null;
+            }
+            return new Slot(startAt, endAt);
+        } catch (DateTimeParseException e) {
+            errors.put(key, new FieldError("schedule.error.optionInvalid", new Object[0]));
+            return null;
+        }
+    }
+
+    private static String strip(String value) {
+        if (value == null) {
+            return null;
+        }
+        String stripped = value.strip();
+        return stripped.isEmpty() ? null : stripped;
+    }
+
+    /** 文字数（サロゲートペアの絵文字なども 1 文字） */
+    private static int length(String value) {
+        return value.codePointCount(0, value.length());
+    }
+}

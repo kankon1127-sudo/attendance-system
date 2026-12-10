@@ -446,6 +446,15 @@
                     <i class="bi bi-check2-square"></i>
                     <span th:text="#{nav.applications}">申請一覧</span>
                 </a>
+                <!-- 日程調整（全員）。未回答の件数をバッジで表示 -->
+                <a href="/schedule" class="nav-item" th:classappend="${currentPage == 'schedule' ? 'active' : ''}">
+                    <i class="bi bi-calendar2-range"></i>
+                    <span th:text="#{nav.schedule}">日程調整</span>
+                    <span class="badge rounded-pill bg-danger ms-auto nav-badge"
+                          th:if="${pendingScheduleCount != null and pendingScheduleCount > 0}"
+                          th:text="${pendingScheduleCount > 99 ? '99+' : pendingScheduleCount}"
+                          th:attr="aria-label=#{schedule.nav.pending(${pendingScheduleCount})}">2</span>
+                </a>
                 <!-- 自分のデフォルト勤怠設定（全員） -->
                 <a href="/default-attendance-setting" class="nav-item" th:classappend="${currentPage == 'default-attendance-setting' ? 'active' : ''}">
                     <i class="bi bi-gear"></i>
