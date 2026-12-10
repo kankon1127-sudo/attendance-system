@@ -9,6 +9,7 @@ import com.wkrepo.system.entity.User;
 import com.wkrepo.system.enums.ScheduleAnswerValue;
 import com.wkrepo.system.enums.ScheduleStatus;
 import com.wkrepo.system.enums.ScheduleTargetType;
+import com.wkrepo.system.exception.BusinessException;
 import com.wkrepo.system.exception.ScheduleAccessException;
 import com.wkrepo.system.exception.ScheduleConfirmationRequiredException;
 import com.wkrepo.system.exception.ScheduleValidationException;
@@ -28,7 +29,9 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -218,6 +221,11 @@ class ScheduleServiceTest {
         assertThat(answerRepository.countByOptionId(removed.getId())).isZero();
         assertThat(service.answerCountsByOption(event.getId())).containsOnlyKeys(kept.getId()).containsEntry(kept.getId(), 3L);
         assertThat(responseRepository.findByEventIdOrderByCreatedAtAscIdAsc(event.getId())).hasSize(3);
+        // 集計も削除後の候補日時だけになる
+        ScheduleService.Summary summary = service.summary(event.getId(), creator);
+        assertThat(summary.tallies()).containsOnlyKeys(kept.getId());
+        assertThat(summary.tallies().get(kept.getId())).isEqualTo(new ScheduleBestOption.Tally(kept.getId(), 0, 3, 0));
+        assertThat(summary.respondents()).allSatisfy(r -> assertThat(r.answers()).containsOnlyKeys(kept.getId()));
     }
 
     @Test
@@ -333,7 +341,185 @@ class ScheduleServiceTest {
         assertThat(view.toAnswer()).isEmpty();
     }
 
+    // ------------------------------------------------------------------ 回答・集計
+
+    @Test
+    void submitAnswerCreatesThenOverwritesOwnResponse() {
+        ScheduleEvent event = service.create(creator, form("歓迎会", row("2026-12-18", "19:00", ""), row("2026-12-19", "19:00", "")));
+        List<ScheduleOption> options = service.options(event.getId());
+
+        service.submitAnswer(event.getId(), member, answers(options, "OK", "NO"), "19 時以降なら");
+        service.submitAnswer(event.getId(), member, answers(options, "MAYBE", "OK"), " ");
+        entityManager.flush();
+        entityManager.clear();
+
+        ScheduleResponse response = service.myResponse(event.getId(), member);
+        assertThat(responseRepository.findByEventIdOrderByCreatedAtAscIdAsc(event.getId())).hasSize(1);
+        assertThat(response.getComment()).isNull();
+        assertThat(service.answersOf(response)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                options.get(0).getId(), ScheduleAnswerValue.MAYBE, options.get(1).getId(), ScheduleAnswerValue.OK));
+    }
+
+    @Test
+    void everyOptionNeedsAnAnswerAndCommentIsLimited() {
+        ScheduleEvent event = service.create(creator, form("歓迎会", row("2026-12-18", "19:00", ""), row("2026-12-19", "19:00", "")));
+        List<ScheduleOption> options = service.options(event.getId());
+        Map<Long, String> partial = new HashMap<>();
+        partial.put(options.get(0).getId(), "OK");
+        partial.put(options.get(1).getId(), "YES");   // 不正な値は未選択と同じ
+        partial.put(999L, "OK");                       // 他のイベントの候補日時は無視
+
+        assertThatThrownBy(() -> service.submitAnswer(event.getId(), member, partial, "あ".repeat(201)))
+                .isInstanceOfSatisfying(ScheduleValidationException.class, e -> assertThat(e.getErrors())
+                        .containsOnlyKeys("answer_" + options.get(1).getId(), "comment"));
+        assertThat(service.myResponse(event.getId(), member)).isNull();
+        service.submitAnswer(event.getId(), member, answers(options, "OK", "NO"), "あ".repeat(200));
+    }
+
+    @Test
+    void t5MembersCannotChangeOrDeleteSomeoneElsesAnswer() {
+        ScheduleEvent event = service.create(creator, form("歓迎会", row("2026-12-18", "19:00", "")));
+        List<ScheduleOption> options = service.options(event.getId());
+        ScheduleResponse membersResponse = service.submitAnswer(event.getId(), member, answers(options, "OK"), "参加します");
+
+        // 他人が回答しても、自分の回答が作られるだけで member の回答は変わらない
+        service.submitAnswer(event.getId(), member2, answers(options, "NO"), null);
+        assertThatThrownBy(() -> service.deleteResponse(event.getId(), membersResponse.getId(), member2))
+                .isInstanceOfSatisfying(ScheduleAccessException.class, e -> assertThat(e.getStatus()).isEqualTo(403));
+        assertThatThrownBy(() -> service.deleteResponse(event.getId(), membersResponse.getId(), admin))
+                .isInstanceOfSatisfying(ScheduleAccessException.class, e -> assertThat(e.getStatus()).isEqualTo(403));
+        entityManager.flush();
+        entityManager.clear();
+
+        ScheduleResponse unchanged = service.myResponse(event.getId(), member);
+        assertThat(unchanged.getComment()).isEqualTo("参加します");
+        assertThat(service.answersOf(unchanged)).containsEntry(options.get(0).getId(), ScheduleAnswerValue.OK);
+
+        // 参加対象外の人は回答できない
+        ScheduleEvent selected = selectedEvent(member);
+        assertThatThrownBy(() -> service.submitAnswer(selected.getId(), outsider,
+                answers(service.options(selected.getId()), "OK"), null))
+                .isInstanceOfSatisfying(ScheduleAccessException.class, e -> assertThat(e.getStatus()).isEqualTo(403));
+        // ADMIN も参加対象でなければ回答できない（見ることはできる）
+        assertThatThrownBy(() -> service.requireAnswerable(selected.getId(), admin))
+                .isInstanceOf(ScheduleAccessException.class);
+    }
+
+    @Test
+    void creatorCanDeleteAResponseWhileOpen() {
+        ScheduleEvent event = service.create(creator, form("歓迎会", row("2026-12-18", "19:00", "")));
+        ScheduleResponse response = service.submitAnswer(event.getId(), member,
+                answers(service.options(event.getId()), "OK"), null);
+
+        service.deleteResponse(event.getId(), response.getId(), creator);
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(service.myResponse(event.getId(), member)).isNull();
+        assertThat(answerRepository.findByResponseId(response.getId())).isEmpty();
+        assertThatThrownBy(() -> service.deleteResponse(event.getId(), response.getId(), creator))
+                .isInstanceOfSatisfying(ScheduleAccessException.class, e -> assertThat(e.getStatus()).isEqualTo(404));
+    }
+
+    @Test
+    void t9AnOptionAddedAfterAnsweringShowsAsUnanswered() {
+        ScheduleEvent event = service.create(creator, form("歓迎会", row("2026-12-18", "19:00", "")));
+        service.submitAnswer(event.getId(), member, answers(service.options(event.getId()), "OK"), null);
+        ScheduleForm form = service.toForm(event);
+        form.getOptions().add(row("2026-12-19", "19:00", ""));
+        service.update(event.getId(), creator, form);
+        entityManager.flush();
+        entityManager.clear();
+
+        ScheduleService.Summary summary = service.summary(event.getId(), member);
+        ScheduleOption added = summary.options().get(1);
+        ScheduleService.Respondent respondent = summary.respondents().get(0);
+
+        assertThat(respondent.missing(added.getId())).isTrue();
+        assertThat(respondent.missing(summary.options().get(0).getId())).isFalse();
+        assertThat(summary.mineIncomplete()).isTrue();
+        assertThat(summary.tallies().get(added.getId()).answered()).isZero();
+    }
+
+    @Test
+    void t10AnswersAreRejectedAfterTheDeadlineUntilItIsExtended() {
+        ScheduleForm form = form("歓迎会", row("2026-12-18", "19:00", ""));
+        form.setDeadline("2026-12-10");
+        ScheduleEvent event = service.create(creator, form);
+        event.setDeadlineAt(LocalDateTime.of(2026, 12, 9, 23, 59, 59));   // 締切が過ぎた状態
+        eventRepository.saveAndFlush(event);
+        Map<Long, String> ok = answers(service.options(event.getId()), "OK");
+
+        assertThatThrownBy(() -> service.submitAnswer(event.getId(), member, ok, null))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getMessageKey()).isEqualTo("schedule.error.deadlinePassed"));
+        assertThat(service.summary(event.getId(), member).accepting()).isFalse();
+
+        ScheduleForm extend = service.toForm(event);
+        extend.setDeadline("2026-12-12");
+        service.update(event.getId(), creator, extend);
+
+        assertThat(service.submitAnswer(event.getId(), member, ok, null).getId()).isNotNull();
+    }
+
+    @Test
+    void t11DecidedEventRejectsAnswersAndShowsTheDecidedOption() {
+        ScheduleEvent event = service.create(creator, form("歓迎会", row("2026-12-18", "19:00", ""), row("2026-12-19", "19:00", "")));
+        List<ScheduleOption> options = service.options(event.getId());
+        service.submitAnswer(event.getId(), member, answers(options, "OK", "MAYBE"), null);
+        event.setStatus(ScheduleStatus.DECIDED);
+        event.setDecidedOptionId(options.get(1).getId());
+        eventRepository.saveAndFlush(event);
+
+        for (User user : List.of(member, member2)) {
+            assertThatThrownBy(() -> service.submitAnswer(event.getId(), user, answers(options, "NO", "NO"), null))
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            e -> assertThat(e.getMessageKey()).isEqualTo("schedule.error.answerClosed"));
+        }
+        ScheduleService.Summary summary = service.summary(event.getId(), member);
+        assertThat(summary.decidedOption().getId()).isEqualTo(options.get(1).getId());
+        assertThat(summary.accepting()).isFalse();
+        assertThat(summary.canEdit()).isFalse();
+        assertThat(summary.canManageResponses()).isFalse();
+        assertThat(service.answersOf(service.myResponse(event.getId(), member)))
+                .containsEntry(options.get(0).getId(), ScheduleAnswerValue.OK);
+    }
+
+    @Test
+    void summaryCountsMembersHighlightsBestAndListsWhoHasNotAnswered() {
+        ScheduleEvent event = selectedEvent(member, member2, member3);
+        ScheduleForm form = service.toForm(event);
+        form.getOptions().add(row("2026-12-19", "19:00", ""));
+        service.update(event.getId(), creator, form);
+        List<ScheduleOption> options = service.options(event.getId());
+        service.submitAnswer(event.getId(), member, answers(options, "OK", "MAYBE"), "遅れます");
+        service.submitAnswer(event.getId(), creator, answers(options, "OK", "NO"), null);   // 作成者は対象外
+        entityManager.flush();
+        entityManager.clear();
+
+        ScheduleService.Summary summary = service.summary(event.getId(), creator);
+
+        assertThat(summary.answeredCount()).isEqualTo(1);
+        assertThat(summary.expectedCount()).isEqualTo(3);
+        assertThat(summary.notAnsweredNames()).containsExactlyInAnyOrder("member2", "member3");
+        assertThat(summary.respondents()).extracting(ScheduleService.Respondent::name).containsExactly("member", "creator");
+        assertThat(summary.respondents().get(1).me()).isTrue();
+        assertThat(summary.bestOptionIds()).containsExactly(options.get(0).getId());
+        assertThat(summary.canEdit()).isTrue();
+        assertThat(summary.canManageResponses()).isTrue();
+        assertThat(service.summary(event.getId(), member).canManageResponses()).isFalse();
+    }
+
     // ------------------------------------------------------------------ ヘルパー
+
+    /** 候補日時の順に OK / MAYBE / NO を並べた回答 */
+    private static Map<Long, String> answers(List<ScheduleOption> options, String... values) {
+        Map<Long, String> answers = new HashMap<>();
+        for (int i = 0; i < values.length; i++) {
+            answers.put(options.get(i).getId(), values[i]);
+        }
+        return answers;
+    }
 
     private ScheduleEvent selectedEvent(User... members) {
         ScheduleForm form = form("指定メンバー", row("2026-12-18", "19:00", ""));

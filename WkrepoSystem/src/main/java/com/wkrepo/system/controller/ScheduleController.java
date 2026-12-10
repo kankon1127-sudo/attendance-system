@@ -4,7 +4,9 @@ import com.wkrepo.system.config.Messages;
 import com.wkrepo.system.dto.ScheduleForm;
 import com.wkrepo.system.entity.ScheduleEvent;
 import com.wkrepo.system.entity.ScheduleOption;
+import com.wkrepo.system.entity.ScheduleResponse;
 import com.wkrepo.system.entity.User;
+import com.wkrepo.system.exception.BusinessException;
 import com.wkrepo.system.exception.ScheduleAccessException;
 import com.wkrepo.system.exception.ScheduleConfirmationRequiredException;
 import com.wkrepo.system.exception.ScheduleValidationException;
@@ -88,13 +90,103 @@ public class ScheduleController {
     public String create(@ModelAttribute("form") ScheduleForm form, HttpSession session, Model model,
                          RedirectAttributes redirect) {
         User user = currentUser(session);
+        ScheduleEvent created;
         try {
-            scheduleService.create(user, form);
+            created = scheduleService.create(user, form);
         } catch (ScheduleValidationException e) {
             return form(model, user, form, null, e.getErrors());
         }
         redirect.addFlashAttribute("message", messages.get("schedule.message.created"));
-        return "redirect:/schedule?tab=mine";
+        return "redirect:/schedule/" + created.getId();
+    }
+
+    // ------------------------------------------------------------------ 集計・回答
+
+    @GetMapping("/{id}")
+    public String summary(@PathVariable("id") Long id, HttpSession session, Model model) {
+        User user = currentUser(session);
+        model.addAttribute("summary", scheduleService.summary(id, user));
+        return page(model, user, "schedule-summary");
+    }
+
+    @GetMapping("/{id}/answer")
+    public String answerForm(@PathVariable("id") Long id, HttpSession session, Model model, RedirectAttributes redirect) {
+        User user = currentUser(session);
+        ScheduleEvent event = scheduleService.requireAnswerable(id, user);
+        try {
+            scheduleService.ensureAcceptingAnswers(event);
+        } catch (BusinessException e) {
+            redirect.addFlashAttribute("errorMessage", messages.of(e));
+            return "redirect:/schedule/" + id;
+        }
+        ScheduleResponse mine = scheduleService.myResponse(id, user);
+        Map<Long, String> selected = new LinkedHashMap<>();
+        scheduleService.answersOf(mine).forEach((optionId, value) -> selected.put(optionId, value.name()));
+        return answerPage(model, user, event, selected, mine == null ? null : mine.getComment(), mine != null, Map.of());
+    }
+
+    /** 本人の回答を保存する。他人の回答を指定するパラメータはない（常にログイン中の本人の回答） */
+    @PostMapping("/{id}/answer")
+    public String submitAnswer(@PathVariable("id") Long id, @RequestParam Map<String, String> params,
+                               HttpSession session, Model model, RedirectAttributes redirect) {
+        User user = currentUser(session);
+        Map<Long, String> answers = answerParams(params);
+        String comment = params.get("comment");
+        try {
+            scheduleService.submitAnswer(id, user, answers, comment);
+        } catch (BusinessException e) {
+            redirect.addFlashAttribute("errorMessage", messages.of(e));
+            return "redirect:/schedule/" + id;
+        } catch (ScheduleValidationException e) {
+            ScheduleEvent event = scheduleService.requireAnswerable(id, user);
+            boolean answeredBefore = scheduleService.myResponse(id, user) != null;
+            return answerPage(model, user, event, answers, comment, answeredBefore, e.getErrors());
+        }
+        redirect.addFlashAttribute("message", messages.get("schedule.message.answered"));
+        return "redirect:/schedule/" + id;
+    }
+
+    /** 作成者が回答を 1 件削除する（画面で確認してから送信） */
+    @PostMapping("/{id}/responses/{responseId}/delete")
+    public String deleteResponse(@PathVariable("id") Long id, @PathVariable("responseId") Long responseId,
+                                 HttpSession session, RedirectAttributes redirect) {
+        scheduleService.deleteResponse(id, responseId, currentUser(session));
+        redirect.addFlashAttribute("message", messages.get("schedule.message.responseDeleted"));
+        return "redirect:/schedule/" + id;
+    }
+
+    /** answer_{候補日時 ID}=OK/MAYBE/NO を取り出す（数字でない ID は無視） */
+    static Map<Long, String> answerParams(Map<String, String> params) {
+        Map<Long, String> answers = new LinkedHashMap<>();
+        params.forEach((name, value) -> {
+            if (name.startsWith("answer_")) {
+                try {
+                    answers.put(Long.valueOf(name.substring("answer_".length())), value);
+                } catch (NumberFormatException ignored) {
+                    // 不正なパラメータ名は無視する
+                }
+            }
+        });
+        return answers;
+    }
+
+    private String answerPage(Model model, User user, ScheduleEvent event, Map<Long, String> selected, String comment,
+                              boolean answeredBefore, Map<String, ScheduleValidationException.FieldError> errors) {
+        List<ScheduleOption> options = scheduleService.options(event.getId());
+        Map<String, String> errorMessages = new LinkedHashMap<>();
+        errors.forEach((field, error) -> errorMessages.put(field, messages.get(error.messageKey(), error.args())));
+        model.addAttribute("event", event);
+        model.addAttribute("options", options);
+        model.addAttribute("selected", selected);
+        model.addAttribute("comment", comment);
+        model.addAttribute("answeredBefore", answeredBefore);
+        // 回答済みの人に、後から追加された候補日時（未回答）を知らせる
+        model.addAttribute("newOptionIds", answeredBefore && errors.isEmpty()
+                ? options.stream().map(ScheduleOption::getId).filter(optionId -> !selected.containsKey(optionId)).toList()
+                : List.of());
+        model.addAttribute("errors", errorMessages);
+        model.addAttribute("commentMax", ScheduleService.COMMENT_MAX);
+        return page(model, user, "schedule-answer");
     }
 
     @GetMapping("/{id}/edit")
@@ -118,7 +210,7 @@ public class ScheduleController {
             return form(model, user, form, event, Map.of());
         }
         redirect.addFlashAttribute("message", messages.get("schedule.message.updated"));
-        return "redirect:/schedule?tab=mine";
+        return "redirect:/schedule/" + id;
     }
 
     /** 候補日時の一括入力を解析する（画面の「読み込む」ボタン）。行の追加は画面側で行う */

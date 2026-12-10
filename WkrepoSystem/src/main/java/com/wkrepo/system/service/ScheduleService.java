@@ -7,7 +7,9 @@ import com.wkrepo.system.entity.ScheduleOption;
 import com.wkrepo.system.entity.ScheduleResponse;
 import com.wkrepo.system.entity.ScheduleTarget;
 import com.wkrepo.system.entity.User;
+import com.wkrepo.system.enums.ScheduleAnswerValue;
 import com.wkrepo.system.enums.ScheduleStatus;
+import com.wkrepo.system.exception.BusinessException;
 import com.wkrepo.system.enums.ScheduleTargetType;
 import com.wkrepo.system.exception.ScheduleAccessException;
 import com.wkrepo.system.exception.ScheduleConfirmationRequiredException;
@@ -39,6 +41,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -58,6 +61,7 @@ public class ScheduleService {
     public static final int TITLE_MAX = 100;
     public static final int DESCRIPTION_MAX = 1000;
     public static final int MAX_OPTIONS = 30;
+    public static final int COMMENT_MAX = 200;
     private static final LocalTime DEADLINE_TIME = LocalTime.of(23, 59, 59);
 
     private final ScheduleEventRepository eventRepository;
@@ -388,6 +392,203 @@ public class ScheduleService {
             all.get(i).setSortOrder(i);
         }
         optionRepository.saveAll(all);
+    }
+
+    // ------------------------------------------------------------------ 回答
+
+    /** 回答できる人：作成者と参加対象（ADMIN も参加対象のときだけ） */
+    public boolean canAnswer(ScheduleEvent event, User user) {
+        return isCreator(event, user) || isMember(event, user);
+    }
+
+    /** 回答画面を開ける（回答できる人である）ことを確認する。受付中か・締切前かは {@link #ensureAcceptingAnswers} */
+    public ScheduleEvent requireAnswerable(Long id, User user) {
+        ScheduleEvent event = requireViewable(id, user);
+        if (!canAnswer(event, user)) {
+            throw ScheduleAccessException.forbidden("schedule.error.answerForbidden");
+        }
+        return event;
+    }
+
+    /** 確定済み・終了・締切後は回答できない（画面では集計ページにエラーを出す） */
+    public void ensureAcceptingAnswers(ScheduleEvent event) {
+        if (!event.isOpen()) {
+            throw new BusinessException("schedule.error.answerClosed");
+        }
+        if (isPastDeadline(event)) {
+            throw new BusinessException("schedule.error.deadlinePassed");
+        }
+    }
+
+    /** 本人の回答（なければ null） */
+    public ScheduleResponse myResponse(Long eventId, User user) {
+        return responseRepository.findByEventIdAndUserId(eventId, user.getId()).orElse(null);
+    }
+
+    /** 回答の明細（候補日時 ID → 回答） */
+    public Map<Long, ScheduleAnswerValue> answersOf(ScheduleResponse response) {
+        if (response == null) {
+            return Map.of();
+        }
+        return answerRepository.findByResponseId(response.getId()).stream()
+                .collect(Collectors.toMap(ScheduleAnswer::getOptionId, ScheduleAnswer::getAnswer, (a, b) -> b));
+    }
+
+    /**
+     * 本人の回答を保存する（初回は作成、2 回目以降は上書き）。対象は常にログイン中の本人の回答で、
+     * 他人の回答を指定する方法はない。すべての候補日時に ○△× のどれかが必要。
+     *
+     * @param answers 候補日時 ID → OK / MAYBE / NO（画面の入力そのまま。不明な ID は無視）
+     */
+    @Transactional
+    public ScheduleResponse submitAnswer(Long eventId, User user, Map<Long, String> answers, String comment) {
+        ScheduleEvent event = requireAnswerable(eventId, user);
+        ensureAcceptingAnswers(event);
+        Map<Long, ScheduleAnswerValue> values = validateAnswers(options(eventId), answers, comment);
+
+        ScheduleResponse response = myResponse(eventId, user);
+        if (response == null) {
+            response = new ScheduleResponse();
+            response.setEventId(eventId);
+            response.setUserId(user.getId());
+        }
+        return saveResponse(response, values, comment);
+    }
+
+    /** 回答の保存（社員・ゲスト共通）：明細を入れ替え、コメントと更新日時を更新する */
+    private ScheduleResponse saveResponse(ScheduleResponse response, Map<Long, ScheduleAnswerValue> values, String comment) {
+        response.setComment(strip(comment));
+        response.setUpdatedAt(now());
+        ScheduleResponse saved = responseRepository.save(response);
+        answerRepository.deleteByResponseId(saved.getId());
+        answerRepository.saveAll(values.entrySet().stream()
+                .map(entry -> new ScheduleAnswer(saved.getId(), entry.getKey(), entry.getValue()))
+                .toList());
+        return saved;
+    }
+
+    private static Map<Long, ScheduleAnswerValue> validateAnswers(List<ScheduleOption> options, Map<Long, String> answers,
+                                                                 String comment) {
+        Map<String, FieldError> errors = new LinkedHashMap<>();
+        Map<Long, ScheduleAnswerValue> values = new LinkedHashMap<>();
+        for (ScheduleOption option : options) {
+            ScheduleAnswerValue value = parseAnswer(answers.get(option.getId()));
+            if (value == null) {
+                errors.put("answer_" + option.getId(), new FieldError("schedule.error.answerRequired", new Object[0]));
+            } else {
+                values.put(option.getId(), value);
+            }
+        }
+        String stripped = strip(comment);
+        if (stripped != null && length(stripped) > COMMENT_MAX) {
+            errors.put("comment", new FieldError("schedule.error.commentTooLong", new Object[]{COMMENT_MAX}));
+        }
+        if (!errors.isEmpty()) {
+            throw new ScheduleValidationException(errors);
+        }
+        return values;
+    }
+
+    private static ScheduleAnswerValue parseAnswer(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return ScheduleAnswerValue.valueOf(value);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** 作成者が回答を 1 件削除する（重複して回答した人など）。受付中のときだけ */
+    @Transactional
+    public void deleteResponse(Long eventId, Long responseId, User user) {
+        ScheduleEvent event = requireViewable(eventId, user);
+        if (!isCreator(event, user)) {
+            throw ScheduleAccessException.forbidden("schedule.error.responseDeleteForbidden");
+        }
+        if (!event.isOpen()) {
+            throw ScheduleAccessException.forbidden("schedule.error.readOnly");
+        }
+        ScheduleResponse response = responseRepository.findById(responseId)
+                .filter(found -> found.getEventId().equals(eventId))
+                .orElseThrow(ScheduleAccessException::notFound);
+        answerRepository.deleteByResponseId(response.getId());
+        responseRepository.delete(response);
+    }
+
+    // ------------------------------------------------------------------ 集計
+
+    /** 集計表の 1 列（回答者 1 人） */
+    public record Respondent(Long responseId, Long userId, String name, boolean guest, boolean me, String comment,
+                             Map<Long, ScheduleAnswerValue> answers, LocalDateTime updatedAt) {
+
+        /** この候補日時が未回答（後から追加された候補など） */
+        public boolean missing(Long optionId) {
+            return !answers.containsKey(optionId);
+        }
+    }
+
+    /** 集計ページの表示内容 */
+    public record Summary(ScheduleEvent event, String creatorName, List<ScheduleOption> options,
+                          Map<Long, ScheduleBestOption.Tally> tallies, Set<Long> bestOptionIds,
+                          List<Respondent> respondents, List<String> notAnsweredNames,
+                          int answeredCount, int expectedCount, ScheduleOption decidedOption,
+                          boolean pastDeadline, boolean canAnswer, boolean canEdit, boolean canManageResponses,
+                          Respondent mine) {
+
+        /** 本人の回答に、まだ答えていない候補日時がある（候補が追加された） */
+        public boolean mineIncomplete() {
+            return mine != null && options.stream().anyMatch(option -> mine.missing(option.getId()));
+        }
+
+        /** 回答を受け付けている（受付中かつ締切前） */
+        public boolean accepting() {
+            return event.isOpen() && !pastDeadline;
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public Summary summary(Long eventId, User user) {
+        ScheduleEvent event = requireViewable(eventId, user);
+        List<ScheduleOption> options = options(eventId);
+        List<ScheduleResponse> responses = responseRepository.findByEventIdOrderByCreatedAtAscIdAsc(eventId);
+        List<ScheduleAnswer> answers = responses.isEmpty() ? List.of()
+                : answerRepository.findByResponseIdIn(responses.stream().map(ScheduleResponse::getId).toList());
+        Map<Long, Map<Long, ScheduleAnswerValue>> answersByResponse = answers.stream()
+                .collect(Collectors.groupingBy(ScheduleAnswer::getResponseId,
+                        Collectors.toMap(ScheduleAnswer::getOptionId, ScheduleAnswer::getAnswer, (a, b) -> b)));
+        Map<Long, User> users = userRepository.findAll().stream().collect(Collectors.toMap(User::getId, Function.identity()));
+        Set<Long> members = memberIds(event, activeIds(users.values()),
+                targetRepository.findByEventId(eventId).stream().map(ScheduleTarget::getUserId).collect(Collectors.toSet()));
+
+        List<Respondent> respondents = responses.stream().map(response -> {
+            User respondent = response.getUserId() == null ? null : users.get(response.getUserId());
+            String name = response.isGuest() ? response.getGuestName()
+                    : respondent == null ? "" : respondent.getName();
+            return new Respondent(response.getId(), response.getUserId(), name, response.isGuest(),
+                    user != null && Objects.equals(response.getUserId(), user.getId()), response.getComment(),
+                    answersByResponse.getOrDefault(response.getId(), Map.of()), response.getUpdatedAt());
+        }).toList();
+        Set<Long> answeredUserIds = responses.stream().map(ScheduleResponse::getUserId).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        List<String> notAnswered = members.stream().filter(id -> !answeredUserIds.contains(id))
+                .map(users::get).filter(Objects::nonNull)
+                .sorted(Comparator.comparing((User member) -> Objects.toString(member.getDepartment(), ""))
+                        .thenComparing(member -> Objects.toString(member.getEmployeeId(), "")))
+                .map(User::getName).toList();
+        int answeredCount = (int) answeredUserIds.stream().filter(members::contains).count();
+
+        Map<Long, ScheduleBestOption.Tally> tallies = ScheduleBestOption.tally(
+                options.stream().map(ScheduleOption::getId).toList(), answers);
+        ScheduleOption decided = event.getDecidedOptionId() == null ? null : options.stream()
+                .filter(option -> option.getId().equals(event.getDecidedOptionId())).findFirst().orElse(null);
+        boolean creator = isCreator(event, user);
+        return new Summary(event, Optional.ofNullable(users.get(event.getCreatorId())).map(User::getName).orElse(""),
+                options, tallies, ScheduleBestOption.best(tallies.values()), respondents, notAnswered,
+                answeredCount, members.size(), decided, isPastDeadline(event), canAnswer(event, user),
+                creator && event.isOpen(), creator && event.isOpen(),
+                respondents.stream().filter(Respondent::me).findFirst().orElse(null));
     }
 
     // ------------------------------------------------------------------ 入力チェック

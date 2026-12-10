@@ -1,0 +1,185 @@
+package com.wkrepo.system.controller;
+
+import com.wkrepo.system.TestData;
+import com.wkrepo.system.dto.ScheduleForm;
+import com.wkrepo.system.entity.ScheduleEvent;
+import com.wkrepo.system.entity.ScheduleOption;
+import com.wkrepo.system.entity.User;
+import com.wkrepo.system.enums.ScheduleAnswerValue;
+import com.wkrepo.system.enums.ScheduleStatus;
+import com.wkrepo.system.service.ScheduleBestOption;
+import com.wkrepo.system.service.ScheduleFormat;
+import com.wkrepo.system.service.ScheduleService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.context.support.ResourceBundleMessageSource;
+import org.springframework.context.support.StaticApplicationContext;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockServletContext;
+import org.thymeleaf.context.WebContext;
+import org.thymeleaf.spring6.SpringTemplateEngine;
+import org.thymeleaf.spring6.expression.ThymeleafEvaluationContext;
+import org.thymeleaf.templatemode.TemplateMode;
+import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver;
+import org.thymeleaf.web.servlet.JakartaServletWebApplication;
+
+import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 日程調整の画面を実際のテンプレートで描画する（Spring を起動しない）。
+ * T12：利用者が入力した文字（タイトル・説明・コメント・名前）は HTML として解釈されず、文字のまま表示される。
+ */
+class ScheduleTemplateTest {
+
+    private static final String XSS = "<script>alert(1)</script>";
+    private static final String XSS_ESCAPED = "&lt;script&gt;alert(1)&lt;/script&gt;";
+
+    private SpringTemplateEngine engine;
+    private StaticApplicationContext applicationContext;
+    private final User user = TestData.user(3L, "GENERAL", "開発部");
+    private ScheduleEvent event;
+    private ScheduleOption option1;
+    private ScheduleOption option2;
+
+    @BeforeEach
+    void setUp() {
+        ClassLoaderTemplateResolver resolver = new ClassLoaderTemplateResolver();
+        resolver.setPrefix("templates/");
+        resolver.setSuffix(".html");
+        resolver.setTemplateMode(TemplateMode.HTML);
+        resolver.setCharacterEncoding("UTF-8");
+        ResourceBundleMessageSource messageSource = new ResourceBundleMessageSource();
+        messageSource.setBasename("messages");
+        messageSource.setDefaultEncoding("UTF-8");
+        messageSource.setFallbackToSystemLocale(false);
+        engine = new SpringTemplateEngine();
+        engine.setTemplateResolver(resolver);
+        engine.setTemplateEngineMessageSource(messageSource);
+        applicationContext = new StaticApplicationContext();
+        applicationContext.registerBean("scheduleFormat", ScheduleFormat.class);
+        applicationContext.refresh();
+
+        event = new ScheduleEvent();
+        event.setId(7L);
+        event.setTitle(XSS);
+        event.setDescription("<b>太字にならない</b>");
+        event.setCreatorId(user.getId());
+        event.setDeadlineAt(LocalDateTime.of(2026, 12, 15, 23, 59, 59));
+        option1 = option(11L, LocalDateTime.of(2026, 12, 18, 19, 0), null);
+        option2 = option(12L, LocalDateTime.of(2026, 12, 19, 18, 0), LocalDateTime.of(2026, 12, 19, 20, 0));
+    }
+
+    @Test
+    void t12SummaryShowsUserInputAsText() {
+        ScheduleService.Respondent guest = new ScheduleService.Respondent(1L, null, "<img src=x onerror=alert(1)>", true,
+                false, XSS, Map.of(option1.getId(), ScheduleAnswerValue.OK), null);
+        ScheduleService.Respondent me = new ScheduleService.Respondent(2L, user.getId(), "User3", false, true, null,
+                Map.of(option1.getId(), ScheduleAnswerValue.MAYBE, option2.getId(), ScheduleAnswerValue.NO), null);
+        Map<Long, ScheduleBestOption.Tally> tallies = new LinkedHashMap<>();
+        tallies.put(option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 1, 1, 0));
+        tallies.put(option2.getId(), new ScheduleBestOption.Tally(option2.getId(), 0, 0, 1));
+        ScheduleService.Summary summary = new ScheduleService.Summary(event, "<i>作成者</i>", List.of(option1, option2),
+                tallies, Set.of(option1.getId()), List.of(guest, me), List.of("<u>未回答</u>"), 1, 2, null,
+                false, true, true, true, me);
+
+        String html = render("schedule-summary", Map.of("summary", summary));
+
+        assertThat(html).doesNotContain(XSS).contains(XSS_ESCAPED);
+        assertThat(html).doesNotContain("<img src=x").contains("&lt;img src=x onerror=alert(1)&gt;（ゲスト）");
+        assertThat(html).doesNotContain("<b>太字").doesNotContain("<i>作成者").doesNotContain("<u>未回答");
+        // 最適な日時の強調、○△× と未回答の表示
+        assertThat(html).contains("is-best").contains("answer-OK").contains("answer-MAYBE").contains("answer-NO")
+                .contains("answer-missing").contains("12/18(金) 19:00〜").contains("12/19(土) 18:00〜20:00");
+    }
+
+    @Test
+    void summaryOfDecidedEventShowsTheDecidedOption() {
+        event.setStatus(ScheduleStatus.DECIDED);
+        event.setDecidedOptionId(option2.getId());
+        Map<Long, ScheduleBestOption.Tally> tallies = Map.of(
+                option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 0, 0, 0),
+                option2.getId(), new ScheduleBestOption.Tally(option2.getId(), 0, 0, 0));
+        ScheduleService.Summary summary = new ScheduleService.Summary(event, "作成者", List.of(option1, option2),
+                tallies, Set.of(), List.of(), List.of(), 0, 2, option2, false, true, false, false, null);
+
+        String html = render("schedule-summary", Map.of("summary", summary));
+
+        assertThat(html).contains("12/19(土) 18:00〜20:00 に確定しました。").contains("is-decided")
+                .doesNotContain("/schedule/7/answer").doesNotContain("/schedule/7/edit");
+    }
+
+    @Test
+    void t12ListAnswerAndFormPagesEscapeTheTitle() {
+        ScheduleService.ListRow row = new ScheduleService.ListRow(event, XSS, 1, 2, true, false, true, false);
+        String list = render("schedule-list", Map.of(
+                "view", new ScheduleService.ListView(List.of(row), List.of(), List.of()), "activeTab", "mine"));
+        assertThat(list).doesNotContain(XSS).contains(XSS_ESCAPED);
+
+        Map<String, Object> answer = new HashMap<>();
+        answer.put("event", event);
+        answer.put("options", List.of(option1, option2));
+        answer.put("selected", Map.of(option1.getId(), "OK"));
+        answer.put("comment", XSS);
+        answer.put("answeredBefore", true);
+        answer.put("newOptionIds", List.of(option2.getId()));
+        answer.put("errors", Map.of("answer_12", "○・△・× のどれかを選んでください。"));
+        answer.put("commentMax", ScheduleService.COMMENT_MAX);
+        String answerHtml = render("schedule-answer", answer);
+        assertThat(answerHtml).doesNotContain(XSS).contains(XSS_ESCAPED)
+                .containsPattern("id=\"answer_11_OK\"[^>]*checked=\"checked\"")
+                .doesNotContainPattern("id=\"answer_11_MAYBE\"[^>]*checked")
+                .doesNotContainPattern("id=\"answer_12_OK\"[^>]*checked")
+                .contains("候補日時が 1 件追加されました");
+
+        ScheduleForm form = new ScheduleForm();
+        form.setTitle(XSS);
+        form.getOptions().add(ScheduleForm.OptionRow.existing(option1.getId()));
+        form.getOptions().add(new ScheduleForm.OptionRow(null, "2026-12-20", "10:00", ""));
+        Map<String, Object> formModel = new HashMap<>();
+        formModel.put("form", form);
+        formModel.put("event", event);
+        formModel.put("errors", Map.of("options[1]", "エラー"));
+        formModel.put("existingOptions", Map.of(option1.getId(), option1));
+        formModel.put("answerCounts", Map.of(option1.getId(), 3L));
+        formModel.put("memberGroups", List.of(new ScheduleService.MemberGroup("開発部", List.of(user))));
+        formModel.put("maxOptions", ScheduleService.MAX_OPTIONS);
+        formModel.put("titleMax", ScheduleService.TITLE_MAX);
+        formModel.put("descriptionMax", ScheduleService.DESCRIPTION_MAX);
+        formModel.put("today", "2026-12-10");
+        String formHtml = render("schedule-form", formModel);
+        assertThat(formHtml).doesNotContain(XSS).contains("value=\"" + XSS_ESCAPED + "\"")
+                .contains("3 人回答済み").contains("data-key=\"2026-12-18 19:00|\"");
+    }
+
+    private String render(String template, Map<String, Object> model) {
+        MockServletContext servletContext = new MockServletContext();
+        MockHttpServletRequest request = new MockHttpServletRequest(servletContext);
+        JakartaServletWebApplication application = JakartaServletWebApplication.buildApplication(servletContext);
+        Map<String, Object> variables = new HashMap<>(model);
+        variables.put("user", user);
+        variables.put("currentPage", "schedule");
+        variables.put("scheduleCsrf", "token");
+        variables.put("pendingScheduleCount", 1L);
+        variables.put("unreadNotificationCount", 0L);
+        WebContext context = new WebContext(application.buildExchange(request, new MockHttpServletResponse()),
+                Locale.JAPANESE, variables);
+        context.setVariable(ThymeleafEvaluationContext.THYMELEAF_EVALUATION_CONTEXT_CONTEXT_VARIABLE_NAME,
+                new ThymeleafEvaluationContext(applicationContext, null));
+        return engine.process(template, context);
+    }
+
+    private static ScheduleOption option(Long id, LocalDateTime start, LocalDateTime end) {
+        ScheduleOption option = new ScheduleOption(7L, start, end, 0);
+        option.setId(id);
+        return option;
+    }
+}

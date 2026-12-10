@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="ja" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout :: layout(~{::head}, ~{::main-content}, 'schedule', '日程調整')}">
+<head th:fragment="head">
+    <title th:text="${#messages.msg('page.schedule') + ' - ' + #messages.msg('brand.name')}">日程調整</title>
+    <style>
+        .schedule-card { background: #fff; border-radius: 12px; padding: 20px; margin-bottom: 20px;
+                         box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08); }
+        .schedule-title { font-size: 20px; font-weight: 600; word-break: break-word; }
+        .schedule-desc { white-space: pre-wrap; word-break: break-word; color: #475569; font-size: 14px; }
+        .schedule-meta { font-size: 13px; color: #64748b; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+        /* 集計表：横にスクロールし、候補日時の列は固定 */
+        .summary-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #e2e8f0; border-radius: 8px; }
+        .content-area .summary-scroll > table { min-width: 0; }
+        .summary-table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; margin: 0; }
+        .summary-table th, .summary-table td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; text-align: center;
+                                               white-space: nowrap; background: #fff; }
+        .summary-table thead th { background: #f8fafc; font-size: 13px; font-weight: 600; color: #334155; }
+        .summary-table .sticky-col { position: sticky; left: 0; z-index: 2; text-align: left;
+                                     box-shadow: 1px 0 0 #e2e8f0; min-width: 150px; }
+        .summary-table thead .sticky-col { z-index: 3; }
+        .summary-table .respondent { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+        .summary-table .respondent.me { color: #1d4ed8; }
+        .summary-table .count-col { font-variant-numeric: tabular-nums; color: #475569; }
+        .summary-table .count-first { border-left: 1px solid #e2e8f0; }
+        .summary-table tr.is-best td { background: #ecfdf5; }
+        .summary-table tr.is-decided td { background: #dbeafe; }
+        .summary-table .best-mark { color: #059669; margin-left: 4px; }
+        .summary-table .decided-mark { color: #1d4ed8; margin-left: 4px; }
+        .answer-OK { color: #059669; font-weight: 700; font-size: 17px; }
+        .answer-MAYBE { color: #d97706; font-weight: 700; font-size: 17px; }
+        .answer-NO { color: #dc2626; font-weight: 700; font-size: 17px; }
+        .answer-missing { color: #cbd5e1; }
+        .respondent-list { list-style: none; padding: 0; margin: 0; }
+        .respondent-list li { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
+        .respondent-list .name { font-weight: 600; white-space: nowrap; }
+        .respondent-list .comment { flex: 1 1 auto; white-space: pre-wrap; word-break: break-word; color: #334155; }
+        .respondent-list form { margin-left: auto; }
+    </style>
+</head>
+<body>
+<th:block th:fragment="main-content">
+    <div class="schedule-card" th:with="event=${summary.event()}">
+        <div class="alert alert-success" th:if="${message}" th:text="${message}">回答しました。</div>
+        <div class="alert alert-danger" th:if="${errorMessage}" th:text="${errorMessage}">締切を過ぎています。</div>
+
+        <a href="/schedule" class="small text-decoration-none">
+            <i class="bi bi-chevron-left"></i> <span th:text="#{schedule.summary.backToList}">一覧に戻る</span>
+        </a>
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mt-2">
+            <div>
+                <span class="schedule-title" th:text="${event.title}">歓迎会</span>
+                <span class="badge align-middle ms-1"
+                      th:classappend="${event.status.name() == 'DECIDED'} ? 'bg-success' : (${event.status.name() == 'CLOSED'} ? 'bg-secondary' : 'bg-primary')"
+                      th:text="${#messages.msg('schedule.status.' + event.status.name())}">受付中</span>
+            </div>
+            <div class="d-flex gap-2">
+                <a th:if="${summary.canAnswer() and summary.accepting()}" class="btn btn-primary btn-sm"
+                   th:href="@{/schedule/{id}/answer(id=${event.id})}">
+                    <i class="bi bi-ui-radios"></i>
+                    <span th:text="${summary.mine() == null} ? #{schedule.answer.submit} : #{schedule.answer.edit}">回答する</span>
+                </a>
+                <a th:if="${summary.canEdit()}" class="btn btn-outline-secondary btn-sm"
+                   th:href="@{/schedule/{id}/edit(id=${event.id})}">
+                    <i class="bi bi-pencil"></i> <span th:text="#{schedule.action.edit}">編集</span>
+                </a>
+            </div>
+        </div>
+        <div class="schedule-desc mt-2" th:if="${event.description != null}" th:text="${event.description}">説明</div>
+        <div class="schedule-meta mt-2">
+            <span th:text="#{schedule.summary.creator(${summary.creatorName()})}">作成者：山田</span>
+            <span th:text="${event.deadlineAt == null} ? #{schedule.summary.noDeadline}
+                    : #{schedule.summary.deadline(${@scheduleFormat.deadline(event.deadlineAt, #locale)})}">回答締切：12/15(火)</span>
+            <span th:text="#{schedule.summary.answered(${summary.answeredCount()}, ${summary.expectedCount()})}">回答 3 / 5 人</span>
+        </div>
+
+        <!-- 状態のお知らせ -->
+        <div class="alert alert-primary mt-3 mb-0" th:if="${summary.decidedOption() != null}">
+            <i class="bi bi-check-circle"></i>
+            <span th:text="#{schedule.summary.decided(${@scheduleFormat.option(summary.decidedOption(), #locale)})}">12/18(金) 19:00〜 に確定しました。</span>
+        </div>
+        <div class="alert alert-secondary mt-3 mb-0" th:if="${event.status.name() == 'CLOSED'}"
+             th:text="#{schedule.summary.closed}">この日程調整は終了しました。</div>
+        <div class="alert alert-secondary mt-3 mb-0" th:if="${event.open and summary.pastDeadline()}"
+             th:text="#{schedule.summary.pastDeadline}">回答の締切を過ぎました。</div>
+        <div class="alert alert-warning mt-3 mb-0" th:if="${summary.accepting() and summary.mineIncomplete()}">
+            <span th:text="#{schedule.summary.mineIncomplete}">候補日時が追加されました。</span>
+            <a th:href="@{/schedule/{id}/answer(id=${event.id})}" th:text="#{schedule.answer.edit}">回答を修正</a>
+        </div>
+
+        <!-- 集計表 -->
+        <div class="d-flex justify-content-between align-items-baseline mt-4 mb-2">
+            <h6 class="mb-0" th:text="#{schedule.summary.table}">回答一覧</h6>
+            <span class="small text-muted" th:unless="${summary.bestOptionIds().isEmpty()}">
+                <i class="bi bi-star-fill text-success"></i> <span th:text="#{schedule.summary.bestLegend}">最適な日時</span>
+            </span>
+        </div>
+        <div class="summary-scroll">
+            <table class="summary-table">
+                <thead>
+                <tr>
+                    <th class="sticky-col" th:text="#{schedule.form.options}">候補日時</th>
+                    <th class="respondent" th:each="respondent : ${summary.respondents()}"
+                        th:classappend="${respondent.me()} ? 'me'"
+                        th:title="${respondent.guest()} ? #{schedule.summary.guestName(${respondent.name()})} : ${respondent.name()}"
+                        th:text="${respondent.guest()} ? #{schedule.summary.guestName(${respondent.name()})} : ${respondent.name()}">山田</th>
+                    <th class="count-col count-first">○</th>
+                    <th class="count-col">△</th>
+                    <th class="count-col">×</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr th:each="option : ${summary.options()}"
+                    th:with="tally=${summary.tallies()[option.id]},
+                             best=${#sets.contains(summary.bestOptionIds(), option.id)},
+                             decided=${event.decidedOptionId != null and event.decidedOptionId == option.id}"
+                    th:classappend="${decided} ? 'is-decided' : (${best} ? 'is-best')">
+                    <td class="sticky-col">
+                        <span th:text="${@scheduleFormat.option(option, #locale)}">12/18(金) 19:00〜</span>
+                        <i class="bi bi-star-fill best-mark" th:if="${best}" th:title="#{schedule.summary.bestLegend}"></i>
+                        <i class="bi bi-check-circle-fill decided-mark" th:if="${decided}" th:title="#{schedule.status.DECIDED}"></i>
+                    </td>
+                    <td th:each="respondent : ${summary.respondents()}"
+                        th:with="value=${respondent.answers()[option.id]}">
+                        <span th:if="${value != null}" th:class="${'answer-' + value.name()}"
+                              th:text="${value.name() == 'OK'} ? '○' : (${value.name() == 'MAYBE'} ? '△' : '×')">○</span>
+                        <span th:if="${value == null}" class="answer-missing" th:title="#{schedule.summary.notAnswered}">－</span>
+                    </td>
+                    <td class="count-col count-first" th:text="${tally.ok()}">3</td>
+                    <td class="count-col" th:text="${tally.maybe()}">1</td>
+                    <td class="count-col" th:text="${tally.no()}">0</td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="small text-muted mt-2" th:if="${summary.respondents().isEmpty()}" th:text="#{schedule.summary.noResponses}">まだ回答がありません。</div>
+
+        <!-- 回答者とコメント -->
+        <th:block th:unless="${summary.respondents().isEmpty()}">
+            <h6 class="mt-4 mb-1" th:text="#{schedule.summary.comments}">コメント</h6>
+            <ul class="respondent-list">
+                <li th:each="respondent : ${summary.respondents()}"
+                    th:if="${respondent.comment() != null or summary.canManageResponses()}">
+                    <span class="name" th:text="${respondent.guest()} ? #{schedule.summary.guestName(${respondent.name()})} : ${respondent.name()}">山田</span>
+                    <span class="comment" th:text="${respondent.comment() != null} ? ${respondent.comment()} : ''">19 時以降なら参加できます</span>
+                    <form method="post" th:if="${summary.canManageResponses()}"
+                          th:action="@{/schedule/{id}/responses/{rid}/delete(id=${event.id}, rid=${respondent.responseId()})}"
+                          th:attr="data-confirm=#{schedule.summary.deleteResponseConfirm(${respondent.name()})}"
+                          onsubmit="return window.confirm(this.getAttribute('data-confirm'));">
+                        <input type="hidden" name="_csrf" th:value="${scheduleCsrf}">
+                        <button type="submit" class="btn btn-outline-danger btn-sm"
+                                th:attr="aria-label=#{schedule.summary.deleteResponse}" th:title="#{schedule.summary.deleteResponse}">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                    </form>
+                </li>
+            </ul>
+        </th:block>
+
+        <!-- まだ回答していない参加対象 -->
+        <th:block th:unless="${summary.notAnsweredNames().isEmpty()}">
+            <h6 class="mt-4 mb-1" th:text="#{schedule.summary.notAnsweredTitle(${summary.notAnsweredNames().size()})}">未回答（2 人）</h6>
+            <div class="small" th:text="${#strings.listJoin(summary.notAnsweredNames(), '、')}">佐藤、鈴木</div>
+        </th:block>
+    </div>
+</th:block>
+</body>
+</html>

@@ -99,7 +99,9 @@
             <tr th:each="row : ${list}" th:with="event=${row.event()},
                     creator=${event.creatorId == user.id}">
                 <td>
-                    <div class="schedule-title" th:text="${event.title}">歓迎会</div>
+                    <div class="schedule-title">
+                        <a th:href="@{/schedule/{id}(id=${event.id})}" th:text="${event.title}">歓迎会</a>
+                    </div>
                     <div class="schedule-desc" th:if="${event.description != null}" th:text="${event.description}">説明</div>
                 </td>
                 <td th:text="${row.creatorName()}">山田</td>
@@ -120,7 +122,9 @@
                               class="badge bg-primary" th:text="#{schedule.status.OPEN}">受付中</span>
                     </th:block>
                 </td>
-                <td>
+                <td class="text-nowrap">
+                    <a th:if="${row.needsMyAnswer()}" class="btn btn-primary btn-sm"
+                       th:href="@{/schedule/{id}/answer(id=${event.id})}" th:text="#{schedule.answer.submit}">回答する</a>
                     <a th:if="${creator and event.open}" class="btn btn-outline-secondary btn-sm"
                        th:href="@{/schedule/{id}/edit(id=${event.id})}">
                         <i class="bi bi-pencil"></i> <span th:text="#{schedule.action.edit}">編集</span>
