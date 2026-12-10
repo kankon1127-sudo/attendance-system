@@ -608,6 +608,20 @@ public class ScheduleService {
             return event.isOpen() && !pastDeadline;
         }
 
+        /** コメントを書いた回答者（回答順） */
+        public List<Respondent> commentedRespondents() {
+            return respondents.stream().filter(respondent -> hasText(respondent.comment())).toList();
+        }
+
+        /** コメントのない回答者（回答順）。作成者・管理者が回答を削除するときに使う */
+        public List<Respondent> uncommentedRespondents() {
+            return respondents.stream().filter(respondent -> !hasText(respondent.comment())).toList();
+        }
+
+        private static boolean hasText(String text) {
+            return text != null && !text.isBlank();
+        }
+
         /** スマホ用カード：この候補日時の ○・△・× ごとの人数と回答者（回答順） */
         public List<AnswerGroup> answerGroups(Long optionId) {
             ScheduleBestOption.Tally tally = tallies.get(optionId);

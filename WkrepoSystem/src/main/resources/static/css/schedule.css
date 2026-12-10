@@ -1,5 +1,8 @@
 /* 日程調整：集計表と回答の行（社員の画面とゲストの画面で共通） */
 
+/* 最適な日時の ★ の色（説明・表・カードで共通） */
+:root { --schedule-best: #059669; }
+
 /* 集計表：横にスクロールし、候補日時の列は固定 */
 .summary-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #e2e8f0; border-radius: 8px; }
 .content-area .summary-scroll > table { min-width: 0; }
@@ -16,7 +19,7 @@
 .summary-table .count-first { border-left: 1px solid #e2e8f0; }
 .summary-table tr.is-best td { background: #ecfdf5; }
 .summary-table tr.is-decided td { background: #dbeafe; }
-.summary-table .best-mark { color: #059669; margin-left: 4px; }
+.summary-table .best-mark { color: var(--schedule-best); margin-left: 4px; }
 .summary-table .decided-mark { color: #1d4ed8; margin-left: 4px; }
 .answer-OK { color: #059669; font-weight: 700; font-size: 17px; }
 .answer-MAYBE { color: #d97706; font-weight: 700; font-size: 17px; }
@@ -24,20 +27,30 @@
 .answer-missing { color: #cbd5e1; }
 
 /* スマホ（768px 未満）：候補日時ごとのカード。名前は折り返し、横スクロールは出さない */
-.summary-cards { display: flex; flex-direction: column; gap: 10px; }
-.summary-card { border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; background: #fff; min-width: 0; }
-.summary-card-head { padding: 8px 12px; font-weight: 600; background: #f8fafc; border-bottom: 1px solid #e2e8f0;
+.summary-cards { display: flex; flex-direction: column; gap: 12px; }
+.summary-card { border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; padding: 10px 12px; min-width: 0; }
+.summary-card.is-best { background: #ecfdf5; border-color: #a7f3d0; }
+.summary-card.is-decided { background: #eff6ff; border-color: #bfdbfe; }
+.summary-card-head { font-weight: 600; padding-bottom: 6px; margin-bottom: 2px; border-bottom: 1px solid #e2e8f0;
                      overflow-wrap: anywhere; }
-.summary-card.is-best .summary-card-head { background: #d1fae5; color: #065f46; }
-.summary-card.is-decided .summary-card-head { background: #dbeafe; color: #1e3a8a; }
-.summary-card .best-mark { color: #059669; margin-right: 4px; }
+.summary-card.is-best .summary-card-head { border-bottom-color: #a7f3d0; }
+.summary-card.is-decided .summary-card-head { border-bottom-color: #bfdbfe; }
+.summary-card .best-mark { color: var(--schedule-best); margin-right: 4px; }
 .summary-card .decided-mark { color: #1d4ed8; margin-left: 4px; }
-.summary-card-row { display: flex; align-items: baseline; gap: 8px; padding: 6px 12px; border-bottom: 1px solid #f1f5f9; }
-.summary-card-row:last-child { border-bottom: 0; }
-.summary-card-mark { flex: 0 0 auto; width: 1.2em; text-align: center; }
-.summary-card-count { flex: 0 0 auto; font-variant-numeric: tabular-nums; color: #475569; font-size: 14px; white-space: nowrap; }
-.summary-card-names { flex: 1 1 auto; min-width: 0; font-size: 14px; color: #334155; overflow-wrap: anywhere; }
-.summary-card-names .me { color: #1d4ed8; font-weight: 600; }
+/* ○△× と人数は固定幅：どのカードでも名前の開始位置（続きの行の頭）がそろう */
+.summary-card-row { display: flex; align-items: baseline; gap: 6px; padding: 5px 0; }
+.summary-card-mark { flex: 0 0 1.4em; text-align: center; }
+.summary-card-count { flex: 0 0 3.2em; font-variant-numeric: tabular-nums; color: #475569; font-size: 14px;
+                      white-space: nowrap; text-align: right; padding-right: 4px; }
+.summary-card-names { flex: 1 1 0; min-width: 0; font-size: 14px; color: #334155; line-height: 1.7; }
+/* 名前ひとつ（ゲスト標記と区切りの「、」を含む）は途中で切らない。画面より長い名前だけ … で省略 */
+.name-chip { display: inline-block; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+             vertical-align: top; }
+.name-chip.me { color: #1d4ed8; font-weight: 600; }
+.guest-tag { display: inline-block; margin-left: 3px; padding: 0 5px; border-radius: 4px; background: #e2e8f0;
+             color: #64748b; font-size: 0.8em; font-weight: 400; line-height: 1.5; vertical-align: 0.1em; }
+.best-legend { font-size: 12px; color: #64748b; }
+.best-legend .bi { color: var(--schedule-best); }
 
 /* 回答：候補日時ごとに ○△× のボタン */
 .answer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0;

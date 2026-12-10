@@ -132,11 +132,9 @@
 
     <!-- 集計表（名前と ○△× のみ） -->
     <div class="schedule-card">
-        <div class="d-flex justify-content-between align-items-baseline mb-2">
-            <h6 class="mb-0" th:text="#{schedule.summary.table}">回答一覧</h6>
-            <span class="small text-muted" th:unless="${summary.bestOptionIds().isEmpty()}">
-                <i class="bi bi-star-fill text-success"></i> <span th:text="#{schedule.summary.bestLegend}">最適な日時</span>
-            </span>
+        <h6 class="mb-1" th:text="#{schedule.summary.table}">回答一覧</h6>
+        <div class="best-legend mb-2" th:unless="${summary.bestOptionIds().isEmpty()}">
+            <i class="bi bi-star-fill"></i> <span th:text="#{schedule.summary.bestLegend}">最適な日時</span>
         </div>
         <th:block th:replace="~{schedule-fragments :: summaryTable(${summary})}"></th:block>
     </div>

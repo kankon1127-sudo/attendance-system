@@ -10,10 +10,12 @@
         .schedule-desc { white-space: pre-wrap; word-break: break-word; color: #475569; font-size: 14px; }
         .schedule-meta { font-size: 13px; color: #64748b; display: flex; flex-wrap: wrap; gap: 4px 16px; }
         .respondent-list { list-style: none; padding: 0; margin: 0; }
-        .respondent-list li { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
-        .respondent-list .name { font-weight: 600; flex: 0 1 auto; max-width: 40%; overflow-wrap: anywhere; }
-        .respondent-list .comment { flex: 1 1 auto; white-space: pre-wrap; word-break: break-word; color: #334155; }
-        .respondent-list form { margin-left: auto; }
+        .respondent-list li { padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
+        .respondent-list .respondent-head { display: flex; align-items: center; gap: 8px; }
+        .respondent-list .name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+        .respondent-list .comment { margin-top: 2px; white-space: pre-wrap; word-break: break-word; color: #334155; }
+        .respondent-list form { margin-left: auto; flex: 0 0 auto; }
+        .respondent-list form .btn { white-space: nowrap; }
         .manage-panel { border-top: 1px solid #e2e8f0; padding-top: 16px; }
         .notice-box textarea { background: #fff; resize: vertical; }
     </style>
@@ -91,35 +93,31 @@
         </div>
 
         <!-- 集計表 -->
-        <div class="d-flex justify-content-between align-items-baseline mt-4 mb-2">
-            <h6 class="mb-0" th:text="#{schedule.summary.table}">回答一覧</h6>
-            <span class="small text-muted" th:unless="${summary.bestOptionIds().isEmpty()}">
-                <i class="bi bi-star-fill text-success"></i> <span th:text="#{schedule.summary.bestLegend}">最適な日時</span>
-            </span>
+        <h6 class="mt-4 mb-1" th:text="#{schedule.summary.table}">回答一覧</h6>
+        <div class="best-legend mb-2" th:unless="${summary.bestOptionIds().isEmpty()}">
+            <i class="bi bi-star-fill"></i> <span th:text="#{schedule.summary.bestLegend}">最適な日時</span>
         </div>
         <th:block th:replace="~{schedule-fragments :: summaryTable(${summary})}"></th:block>
 
-        <!-- 回答者とコメント -->
-        <th:block th:unless="${summary.respondents().isEmpty()}">
-            <h6 class="mt-4 mb-1" th:text="#{schedule.summary.comments}">コメント</h6>
+        <!-- 回答者のコメント（コメントを書いた人だけ） -->
+        <th:block th:unless="${summary.commentedRespondents().isEmpty()}">
+            <h6 class="mt-4 mb-1" th:text="#{schedule.summary.comments}">回答者のコメント</h6>
             <ul class="respondent-list">
-                <li th:each="respondent : ${summary.respondents()}"
-                    th:if="${respondent.comment() != null or summary.canManageResponses()}">
-                    <span class="name" th:text="${respondent.guest()} ? #{schedule.summary.guestName(${respondent.name()})} : ${respondent.name()}">山田</span>
-                    <span class="comment" th:text="${respondent.comment() != null} ? ${respondent.comment()} : ''">19 時以降なら参加できます</span>
-                    <form method="post" th:if="${summary.canManageResponses()}"
-                          th:action="@{/schedule/{id}/responses/{rid}/delete(id=${event.id}, rid=${respondent.responseId()})}"
-                          th:attr="data-confirm=#{schedule.summary.deleteResponseConfirm(${respondent.name()})}"
-                          onsubmit="return window.confirm(this.getAttribute('data-confirm'));">
-                        <input type="hidden" name="_csrf" th:value="${scheduleCsrf}">
-                        <button type="submit" class="btn btn-outline-danger btn-sm"
-                                th:attr="aria-label=#{schedule.summary.deleteResponse}" th:title="#{schedule.summary.deleteResponse}">
-                            <i class="bi bi-trash"></i>
-                        </button>
-                    </form>
+                <li th:each="respondent : ${summary.commentedRespondents()}">
+                    <th:block th:replace="~{schedule-fragments :: respondentItem(${event}, ${respondent}, ${summary.canManageResponses()})}"></th:block>
                 </li>
             </ul>
         </th:block>
+        <!-- コメントのない回答：作成者・管理者が削除できるように、たたんで出す -->
+        <details class="mt-3" th:if="${summary.canManageResponses() and !summary.uncommentedRespondents().isEmpty()}">
+            <summary class="small text-muted"
+                     th:text="#{schedule.summary.uncommented(${summary.uncommentedRespondents().size()})}">コメントのない回答（2 件）</summary>
+            <ul class="respondent-list">
+                <li th:each="respondent : ${summary.uncommentedRespondents()}">
+                    <th:block th:replace="~{schedule-fragments :: respondentItem(${event}, ${respondent}, true)}"></th:block>
+                </li>
+            </ul>
+        </details>
 
         <!-- まだ回答していない参加対象 -->
         <th:block th:unless="${summary.notAnsweredNames().isEmpty()}">

@@ -17,18 +17,21 @@
                       decided=${summary.event().decidedOptionId != null and summary.event().decidedOptionId == option.id}"
              th:classappend="${decided} ? 'is-decided' : (${best} ? 'is-best')">
             <div class="summary-card-head">
-                <span class="best-mark" th:if="${best}" th:title="#{schedule.summary.bestLegend}">★</span>
+                <i class="bi bi-star-fill best-mark" th:if="${best}" th:title="#{schedule.summary.bestLegend}"></i>
                 <span th:text="${@scheduleFormat.option(option, #locale)}">12/18(金) 19:00〜</span>
                 <i class="bi bi-check-circle-fill decided-mark" th:if="${decided}" th:title="#{schedule.status.DECIDED}"></i>
             </div>
+            <!-- 名前は「名前＋ゲスト＋、」をひとかたまりにして、名前の切れ目でだけ折り返す -->
             <div class="summary-card-row" th:each="group : ${summary.answerGroups(option.id)}">
                 <span class="summary-card-mark" th:classappend="${'answer-' + group.value().name()}"
                       th:text="${group.mark()}">○</span>
                 <span class="summary-card-count" th:text="#{schedule.summary.peopleCount(${group.count()})}">2 人</span>
                 <span class="summary-card-names" th:unless="${group.count() == 0}"><th:block
-                      th:each="respondent, stat : ${group.respondents()}"><span th:classappend="${respondent.me()} ? 'me'"
-                      th:text="${respondent.guest()} ? #{schedule.summary.guestName(${respondent.name()})} : ${respondent.name()}">山田</span><th:block
-                      th:unless="${stat.last}">、</th:block></th:block></span>
+                      th:each="respondent, stat : ${group.respondents()}"><span class="name-chip"
+                      th:classappend="${respondent.me()} ? 'me'" th:title="${respondent.name()}"><span
+                      th:text="${respondent.name()}">山田</span><span class="guest-tag" th:if="${respondent.guest()}"
+                      th:text="#{schedule.summary.guestTag}">ゲスト</span><th:block
+                      th:unless="${stat.last}">、</th:block></span><wbr th:unless="${stat.last}"></th:block></span>
             </div>
         </div>
     </div>
@@ -71,6 +74,26 @@
         </table>
     </div>
     <div class="small text-muted mt-2" th:if="${summary.respondents().isEmpty()}" th:text="#{schedule.summary.noResponses}">まだ回答がありません。</div>
+</th:block>
+
+<!-- 回答者のコメント 1 行：名前（ゲスト標記）・削除ボタン・コメント。canDelete のとき削除ボタン（確認あり） -->
+<th:block th:fragment="respondentItem(event, respondent, canDelete)">
+    <div class="respondent-head">
+        <span class="name"><span th:text="${respondent.name()}">山田</span><span class="guest-tag"
+              th:if="${respondent.guest()}" th:text="#{schedule.summary.guestTag}">ゲスト</span></span>
+        <form method="post" th:if="${canDelete}"
+              th:action="@{/schedule/{id}/responses/{rid}/delete(id=${event.id}, rid=${respondent.responseId()})}"
+              th:attr="data-confirm=#{schedule.summary.deleteResponseConfirm(${respondent.name()})}"
+              onsubmit="return window.confirm(this.getAttribute('data-confirm'));">
+            <input type="hidden" name="_csrf" th:value="${scheduleCsrf}">
+            <button type="submit" class="btn btn-outline-danger btn-sm"
+                    th:attr="aria-label=#{schedule.summary.deleteResponseOf(${respondent.name()})}">
+                <i class="bi bi-trash"></i> <span th:text="#{schedule.summary.deleteResponse}">回答を削除</span>
+            </button>
+        </form>
+    </div>
+    <div class="comment" th:if="${respondent.comment() != null and !#strings.isEmpty(respondent.comment().trim())}"
+         th:text="${respondent.comment()}">19 時以降なら参加できます</div>
 </th:block>
 
 <!-- 回答の行：候補日時ごとに ○△×。selected は 候補日時 ID → OK/MAYBE/NO、newOptionIds は追加された（未回答の）候補 -->

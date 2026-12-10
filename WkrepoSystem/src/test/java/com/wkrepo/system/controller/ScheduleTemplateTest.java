@@ -128,18 +128,52 @@ class ScheduleTemplateTest {
         String cards = html.substring(html.indexOf("summary-cards"), html.indexOf("summary-scroll"));
         // 候補日時の順に 1 枚ずつ。最適な日時は ★ 付きで強調
         assertThat(cards.indexOf("12/18(金) 19:00〜")).isLessThan(cards.indexOf("12/19(土) 18:00〜20:00"));
-        assertThat(cards).containsPattern("summary-card is-best\"> <div class=\"summary-card-head\"> <span class=\"best-mark\"[^>]*>★</span> <span>12/18\\(金\\) 19:00〜</span>");
+        assertThat(cards).containsPattern("summary-card is-best\"> <div class=\"summary-card-head\"> "
+                + "<i class=\"bi bi-star-fill best-mark\"[^>]*></i> <span>12/18\\(金\\) 19:00〜</span>");
         assertThat(cards.split("best-mark", -1)).hasSize(2);
-        // ○△× ごとに人数と名前（、区切り、ゲストは（ゲスト）付き、名前は文字として表示）
-        assertThat(cards).containsPattern("answer-OK\">○</span> <span class=\"summary-card-count\">2 人</span> "
-                + "<span class=\"summary-card-names\"><span>山田</span>、<span>&lt;b&gt;佐藤&lt;/b&gt;（ゲスト）</span></span>");
-        assertThat(cards).containsPattern("answer-MAYBE\">△</span> <span class=\"summary-card-count\">1 人</span> "
-                + "<span class=\"summary-card-names\"><span>鈴木</span></span>");
+        // ○△× ごとに人数と名前。「名前＋ゲスト標記＋、」でひとかたまり、名前の間でだけ折り返す。名前は文字として表示
+        assertThat(cards).contains("answer-OK\">○</span> <span class=\"summary-card-count\">2 人</span> "
+                + "<span class=\"summary-card-names\"><span class=\"name-chip\" title=\"山田\"><span>山田</span>、</span><wbr>"
+                + "<span class=\"name-chip\" title=\"&lt;b&gt;佐藤&lt;/b&gt;\"><span>&lt;b&gt;佐藤&lt;/b&gt;</span>"
+                + "<span class=\"guest-tag\">ゲスト</span></span></span>");
+        assertThat(cards).doesNotContain("（ゲスト）");
+        assertThat(cards).contains("answer-MAYBE\">△</span> <span class=\"summary-card-count\">1 人</span> "
+                + "<span class=\"summary-card-names\"><span class=\"name-chip\" title=\"鈴木\"><span>鈴木</span></span></span>");
         // 0 人のときは人数だけ
         assertThat(cards).containsPattern("answer-NO\">×</span> <span class=\"summary-card-count\">0 人</span> </div>");
-        // カードの下にコメントと未回答者一覧
+        // 「回答一覧」と ★ の説明は別の行
+        assertThat(html).contains("<h6 class=\"mt-4 mb-1\">回答一覧</h6> <div class=\"best-legend mb-2\">");
+        // カードの下にコメント（書いた人だけ）と未回答者一覧
+        String comments = html.substring(html.indexOf("回答者のコメント"));
         assertThat(html.indexOf("回答者のコメント")).isGreaterThan(html.indexOf("summary-scroll"));
-        assertThat(html).contains("19 時以降なら").contains("未回答（2 人）").contains("田中、高橋");
+        assertThat(comments).contains("19 時以降なら").contains("<span>山田</span>").doesNotContain("鈴木")
+                .doesNotContain("佐藤");
+        assertThat(html).contains("未回答（2 人）").contains("田中、高橋");
+        // 参加者には削除ボタンもコメントのない回答の一覧も出さない
+        assertThat(html).doesNotContain("<span>回答を削除</span>").doesNotContain("/responses/").doesNotContain("<details");
+    }
+
+    @Test
+    void managerCanDeleteAnswersWithAndWithoutComments() {
+        ScheduleService.Respondent yamada = new ScheduleService.Respondent(1L, 5L, "山田", false, false, "遅れます",
+                Map.of(option1.getId(), ScheduleAnswerValue.OK), null);
+        ScheduleService.Respondent guest = new ScheduleService.Respondent(2L, null, "佐藤", true, false, "  ",
+                Map.of(option1.getId(), ScheduleAnswerValue.NO), null);
+        ScheduleService.Summary summary = new ScheduleService.Summary(event, "作成者", List.of(option1), Map.of(
+                option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 1, 0, 1)), Set.of(option1.getId()),
+                List.of(yamada, guest), List.of(), 2, 2, null, false, true, true, true, true, null);
+
+        String html = render("schedule-summary", Map.of("summary", summary)).replaceAll("\\s+", " ");
+
+        String comments = html.substring(html.indexOf("回答者のコメント"), html.indexOf("コメントのない回答（1 件）"));
+        assertThat(comments).contains("遅れます").contains("/schedule/7/responses/1/delete").doesNotContain("佐藤");
+        String uncommented = html.substring(html.indexOf("コメントのない回答（1 件）"));
+        assertThat(uncommented).contains("<span>佐藤</span><span class=\"guest-tag\">ゲスト</span>")
+                .contains("/schedule/7/responses/2/delete");
+        // 削除ボタンには「回答を削除」と書き、押すと誰の回答かを確認する
+        assertThat(html).contains("aria-label=\"山田 さんの回答を削除\"").contains("<i class=\"bi bi-trash\"></i> <span>回答を削除</span>")
+                .contains("data-confirm=\"佐藤 さんの回答を削除します。元に戻せません。よろしいですか？\"")
+                .contains("return window.confirm(");
     }
 
     @Test
