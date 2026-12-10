@@ -186,6 +186,90 @@ class ScheduleTemplateTest {
                 .contains("3 人回答済み").contains("data-key=\"2026-12-18 19:00|\"");
     }
 
+    @Test
+    void guestPageShowsOnlyNamesAndEscapesInput() {
+        user.setEmail("taro@example.com");
+        event.setGuestEnabled(true);
+        event.setGuestToken("guest-token");
+        ScheduleService.Respondent member = new ScheduleService.Respondent(1L, user.getId(), "User3", false, false,
+                "社員のコメント", Map.of(option1.getId(), ScheduleAnswerValue.OK), null);
+        ScheduleService.Respondent guest = new ScheduleService.Respondent(2L, null, "<img src=x onerror=alert(1)>", true,
+                false, null, Map.of(option1.getId(), ScheduleAnswerValue.MAYBE), null);
+        Map<Long, ScheduleBestOption.Tally> tallies = Map.of(
+                option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 1, 1, 0),
+                option2.getId(), new ScheduleBestOption.Tally(option2.getId(), 0, 0, 0));
+        ScheduleService.Summary summary = new ScheduleService.Summary(event, "作成者の名前", List.of(option1, option2), tallies,
+                Set.of(option1.getId()), List.of(member, guest), List.of("未回答の社員"), 1, 2, null,
+                false, false, false, false, false, null);
+
+        String html = render("schedule-guest", guestModel(summary, null, Map.of()));
+
+        assertThat(html).doesNotContain(XSS).contains(XSS_ESCAPED)
+                .doesNotContain("<img src=x").contains("&lt;img src=x onerror=alert(1)&gt;（ゲスト）");
+        // 社員の情報は名前と ○△× だけ（メール・社員番号・コメント・未回答者・作成者は出さない）
+        assertThat(html).contains("User3").doesNotContain("taro@example.com").doesNotContain("EMP3")
+                .doesNotContain("社員のコメント").doesNotContain("未回答の社員").doesNotContain("作成者の名前");
+        // 社員用の画面へのリンクやメニューはない
+        assertThat(html).doesNotContain("/schedule/7").doesNotContain("href=\"/home\"").doesNotContain("sidebar");
+        assertThat(html).contains("このリンクを知っている人は誰でも回答と集計を見られます")
+                .contains("action=\"/schedule/guest/guest-token/answer\"").contains("name=\"guestName\"")
+                .contains("noindex");
+    }
+
+    @Test
+    void guestPageInEditModeShowsTheEditLinkAndFixedName() {
+        event.setGuestEnabled(true);
+        event.setGuestToken("guest-token");
+        com.wkrepo.system.entity.ScheduleResponse mine = new com.wkrepo.system.entity.ScheduleResponse();
+        mine.setGuestName("山田");
+        mine.setGuestEditToken("edit-token");
+        ScheduleService.Summary summary = new ScheduleService.Summary(event, "", List.of(option1), Map.of(
+                option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 0, 0, 0)), Set.of(), List.of(), List.of(),
+                0, 0, null, false, false, false, false, false, null);
+
+        Map<String, Object> model = guestModel(summary, mine, Map.of("guestName", "この名前はすでに使われています。"));
+        model.put("editLink", "http://localhost/schedule/guest/edit/edit-token");
+        model.put("formAction", "/schedule/guest/edit/edit-token");
+        String html = render("schedule-guest", model);
+
+        assertThat(html).contains("value=\"http://localhost/schedule/guest/edit/edit-token\"")
+                .contains("action=\"/schedule/guest/edit/edit-token\"")
+                .containsPattern("id=\"guestName\"[^>]*readonly")
+                .contains("この名前はすでに使われています。");
+    }
+
+    @Test
+    void guestPageOfDecidedEventHasNoForm() {
+        event.setStatus(ScheduleStatus.DECIDED);
+        event.setDecidedOptionId(option1.getId());
+        ScheduleService.Summary summary = new ScheduleService.Summary(event, "", List.of(option1), Map.of(
+                option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 0, 0, 0)), Set.of(), List.of(), List.of(),
+                0, 0, option1, false, false, false, false, false, null);
+
+        String html = render("schedule-guest", guestModel(summary, null, Map.of()));
+
+        assertThat(html).contains("12/18(金) 19:00〜 に確定しました。").doesNotContain("id=\"answerForm\"");
+    }
+
+    private Map<String, Object> guestModel(ScheduleService.Summary summary, com.wkrepo.system.entity.ScheduleResponse mine,
+                                           Map<String, String> errors) {
+        Map<String, Object> model = new HashMap<>();
+        model.put("summary", summary);
+        model.put("event", summary.event());
+        model.put("options", summary.options());
+        model.put("mine", mine);
+        model.put("selected", Map.of());
+        model.put("comment", null);
+        model.put("guestName", mine == null ? null : mine.getGuestName());
+        model.put("errors", errors);
+        model.put("newOptionIds", List.of());
+        model.put("formAction", "/schedule/guest/guest-token/answer");
+        model.put("editLink", null);
+        model.put("commentMax", ScheduleService.COMMENT_MAX);
+        model.put("nameMax", ScheduleService.GUEST_NAME_MAX);
+        return model;
+    }
+
     private String render(String template, Map<String, Object> model) {
         MockServletContext servletContext = new MockServletContext();
         MockHttpServletRequest request = new MockHttpServletRequest(servletContext);

@@ -2,6 +2,7 @@
 <html lang="ja" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout :: layout(~{::head}, ~{::main-content}, 'schedule', '日程調整')}">
 <head th:fragment="head">
     <title th:text="${#messages.msg('page.schedule') + ' - ' + #messages.msg('brand.name')}">日程調整</title>
+    <link rel="stylesheet" th:href="@{/css/schedule.css}">
     <style>
         .schedule-card { background: #fff; border-radius: 12px; padding: 20px; margin-bottom: 20px;
                          box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08); max-width: 860px; }
@@ -36,6 +37,7 @@
 <th:block th:fragment="main-content">
     <div class="schedule-card">
         <h5 class="mb-3" th:text="${event == null} ? #{schedule.form.newTitle} : #{schedule.form.editTitle}">日程調整の新規作成</h5>
+        <div class="alert alert-success" th:if="${message}" th:text="${message}">リンクを作り直しました。</div>
 
         <form method="post" id="scheduleForm" novalidate
               th:action="${event == null} ? @{/schedule} : @{/schedule/{id}/edit(id=${event.id})}"
@@ -201,6 +203,33 @@
                      th:classappend="${errors['targets'] != null} ? 'd-block'" th:text="${errors['targets']}"></div>
             </div>
 
+            <!-- ゲスト用リンク（アカウントのない人の参加。既定は無効） -->
+            <div class="schedule-section">
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" id="guestEnabled" name="guestEnabled"
+                           value="true" th:checked="${form.guestEnabled}">
+                    <label class="form-check-label schedule-section-title" for="guestEnabled"
+                           th:text="#{schedule.guest.enable}">ゲスト用リンクを有効にする</label>
+                </div>
+                <div class="schedule-hint" th:text="#{schedule.guest.enableHint}">アカウントのない人も、リンクから名前を入れて回答できます。</div>
+                <div class="mt-2" th:if="${guestLink != null}">
+                    <div class="link-copy">
+                        <input type="text" class="form-control form-control-sm" id="guestLink" readonly th:value="${guestLink}"
+                               th:attr="aria-label=#{schedule.guest.linkLabel}">
+                        <button type="button" class="btn btn-outline-primary btn-sm" data-copy-target="guestLink"
+                                th:attr="data-copied=#{schedule.notice.copied}">
+                            <i class="bi bi-clipboard"></i> <span th:text="#{schedule.guest.copyLink}">リンクをコピー</span>
+                        </button>
+                        <button type="submit" class="btn btn-outline-danger btn-sm" form="regenerateGuestForm"
+                                th:text="#{schedule.guest.regenerate}">リンクを作り直す</button>
+                    </div>
+                    <div class="schedule-hint mt-1" th:text="#{schedule.guest.regenerateHint}">作り直すと、今のリンクは使えなくなります。</div>
+                </div>
+                <div class="schedule-hint mt-1" th:if="${guestLink == null and event != null and event.guestEnabled == false}"
+                     th:text="#{schedule.guest.linkAfterSave}">有効にして保存すると、リンクが表示されます。</div>
+                <div class="schedule-hint mt-1" th:if="${event == null}" th:text="#{schedule.guest.linkAfterCreate}">作成後、集計ページと編集ページにリンクが表示されます。</div>
+            </div>
+
             <div class="schedule-section d-flex gap-2">
                 <button type="submit" class="btn btn-primary"
                         th:text="${event == null} ? #{schedule.form.create} : #{schedule.form.save}">作成する</button>
@@ -208,6 +237,14 @@
             </div>
         </form>
     </div>
+
+    <!-- ゲスト用リンクの作り直し（編集フォームとは別に送る。入力中の内容は送らない） -->
+    <form method="post" id="regenerateGuestForm" th:if="${event != null}"
+          th:action="@{/schedule/{id}/guest/regenerate(id=${event.id})}"
+          th:attr="data-confirm=#{schedule.guest.regenerateConfirm}"
+          onsubmit="return window.confirm(this.getAttribute('data-confirm'));">
+        <input type="hidden" name="_csrf" th:value="${scheduleCsrf}">
+    </form>
 
     <!-- 「候補を追加」で増やす行 -->
     <template id="optionRowTemplate">
@@ -412,6 +449,8 @@
             refreshMembers();
         }());
     </script>
+    <!-- リンクのコピー（data-copy-target） -->
+    <script th:src="@{/js/schedule-answer.js}"></script>
 </th:block>
 </body>
 </html>

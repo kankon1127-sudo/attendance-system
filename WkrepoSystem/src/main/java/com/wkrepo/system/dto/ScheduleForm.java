@@ -19,6 +19,16 @@ public class ScheduleForm {
     private List<OptionRow> options = new ArrayList<>();
     /** 回答済みの候補日時・メンバーを削除してよいと確認済み */
     private boolean confirmed;
+    /** ゲスト用リンク（アカウントのない人がリンクから回答する）を有効にする。既定は無効 */
+    private boolean guestEnabled;
+
+    public boolean isGuestEnabled() {
+        return guestEnabled;
+    }
+
+    public void setGuestEnabled(boolean guestEnabled) {
+        this.guestEnabled = guestEnabled;
+    }
 
     public static class OptionRow {
         private Long id;

@@ -11,6 +11,7 @@ import com.wkrepo.system.exception.ScheduleAccessException;
 import com.wkrepo.system.exception.ScheduleConfirmationRequiredException;
 import com.wkrepo.system.exception.ScheduleValidationException;
 import com.wkrepo.system.interceptor.ScheduleCsrfInterceptor;
+import com.wkrepo.system.service.ScheduleLinks;
 import com.wkrepo.system.service.ScheduleOptionParser;
 import com.wkrepo.system.service.ScheduleService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -47,17 +48,19 @@ public class ScheduleController {
 
     private final ScheduleService scheduleService;
     private final Messages messages;
+    private final ScheduleLinks links;
 
-    public ScheduleController(ScheduleService scheduleService, Messages messages) {
+    public ScheduleController(ScheduleService scheduleService, Messages messages, ScheduleLinks links) {
         this.scheduleService = scheduleService;
         this.messages = messages;
+        this.links = links;
     }
 
     /** 候補日時は最大 30 件。添字の大きい options[9999] で大量の行を作らせない */
     @InitBinder("form")
     void initBinder(WebDataBinder binder) {
         binder.setAutoGrowCollectionLimit(64);
-        binder.setAllowedFields("title", "description", "deadline", "targetType", "targetUserIds", "confirmed",
+        binder.setAllowedFields("title", "description", "deadline", "targetType", "targetUserIds", "confirmed", "guestEnabled",
                 "options[*].id", "options[*].date", "options[*].start", "options[*].end");
     }
 
@@ -105,8 +108,24 @@ public class ScheduleController {
     @GetMapping("/{id}")
     public String summary(@PathVariable("id") Long id, HttpSession session, Model model) {
         User user = currentUser(session);
-        model.addAttribute("summary", scheduleService.summary(id, user));
+        ScheduleService.Summary summary = scheduleService.summary(id, user);
+        model.addAttribute("summary", summary);
+        // ゲスト用リンクは作成者（編集できる人）にだけ見せる
+        model.addAttribute("guestLink", summary.canEdit() ? guestLinkOf(summary.event()) : null);
         return page(model, user, "schedule-summary");
+    }
+
+    /** ゲスト用リンクを作り直す（古いリンクは無効になる）。作成者だけ */
+    @PostMapping("/{id}/guest/regenerate")
+    public String regenerateGuestLink(@PathVariable("id") Long id, HttpSession session, RedirectAttributes redirect) {
+        scheduleService.regenerateGuestToken(id, currentUser(session));
+        redirect.addFlashAttribute("message", messages.get("schedule.message.guestLinkRegenerated"));
+        return "redirect:/schedule/" + id + "/edit";
+    }
+
+    private String guestLinkOf(ScheduleEvent event) {
+        return event != null && event.isGuestEnabled() && event.getGuestToken() != null
+                ? links.guestLink(event.getGuestToken()) : null;
     }
 
     @GetMapping("/{id}/answer")
@@ -278,6 +297,7 @@ public class ScheduleController {
                 .collect(Collectors.toMap(ScheduleOption::getId, Function.identity()));
         model.addAttribute("form", form);
         model.addAttribute("event", event);
+        model.addAttribute("guestLink", guestLinkOf(event));
         model.addAttribute("errors", errorMessages);
         model.addAttribute("existingOptions", existingOptions);
         model.addAttribute("answerCounts", event == null ? Map.of() : scheduleService.answerCountsByOption(event.getId()));

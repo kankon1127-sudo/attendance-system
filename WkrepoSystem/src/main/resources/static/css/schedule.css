@@ -1,0 +1,37 @@
+/* 日程調整：集計表と回答の行（社員の画面とゲストの画面で共通） */
+
+/* 集計表：横にスクロールし、候補日時の列は固定 */
+.summary-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #e2e8f0; border-radius: 8px; }
+.content-area .summary-scroll > table { min-width: 0; }
+.summary-table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; margin: 0; }
+.summary-table th, .summary-table td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; text-align: center;
+                                       white-space: nowrap; background: #fff; }
+.summary-table thead th { background: #f8fafc; font-size: 13px; font-weight: 600; color: #334155; }
+.summary-table .sticky-col { position: sticky; left: 0; z-index: 2; text-align: left;
+                             box-shadow: 1px 0 0 #e2e8f0; min-width: 150px; }
+.summary-table thead .sticky-col { z-index: 3; }
+.summary-table .respondent { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.summary-table .respondent.me { color: #1d4ed8; }
+.summary-table .count-col { font-variant-numeric: tabular-nums; color: #475569; }
+.summary-table .count-first { border-left: 1px solid #e2e8f0; }
+.summary-table tr.is-best td { background: #ecfdf5; }
+.summary-table tr.is-decided td { background: #dbeafe; }
+.summary-table .best-mark { color: #059669; margin-left: 4px; }
+.summary-table .decided-mark { color: #1d4ed8; margin-left: 4px; }
+.answer-OK { color: #059669; font-weight: 700; font-size: 17px; }
+.answer-MAYBE { color: #d97706; font-weight: 700; font-size: 17px; }
+.answer-NO { color: #dc2626; font-weight: 700; font-size: 17px; }
+.answer-missing { color: #cbd5e1; }
+
+/* 回答：候補日時ごとに ○△× のボタン */
+.answer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0;
+              border-bottom: 1px solid #f1f5f9; }
+.answer-row.is-new { background: #fffbeb; }
+.answer-option { flex: 1 1 200px; font-weight: 500; }
+.answer-choices .btn { min-width: 52px; font-size: 18px; line-height: 1.2; }
+.answer-error { flex: 0 0 100%; }
+.answer-new-label { font-size: 11px; color: #b45309; margin-left: 6px; font-weight: 400; }
+
+/* リンクのコピー欄 */
+.link-copy { display: flex; gap: 8px; flex-wrap: wrap; }
+.link-copy input { flex: 1 1 260px; min-width: 0; font-size: 13px; }

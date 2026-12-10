@@ -301,6 +301,7 @@ public class ScheduleService {
         form.setDescription(event.getDescription());
         form.setDeadline(event.getDeadlineAt() == null ? null : event.getDeadlineAt().toLocalDate().toString());
         form.setTargetType(event.getTargetType().name());
+        form.setGuestEnabled(event.isGuestEnabled());
         form.setTargetUserIds(targetRepository.findByEventId(event.getId()).stream()
                 .map(ScheduleTarget::getUserId).collect(Collectors.toCollection(ArrayList::new)));
         form.setOptions(options(event.getId()).stream()
@@ -610,7 +611,14 @@ public class ScheduleService {
 
     @Transactional(readOnly = true)
     public Summary summary(Long eventId, User user) {
-        ScheduleEvent event = requireViewable(eventId, user);
+        return summaryOf(requireViewable(eventId, user), user, null);
+    }
+
+    /**
+     * 集計の組み立て（権限確認は呼び出し側）。社員は user、ゲストは自分の回答 ID（guestResponseId）で「自分の列」を決める。
+     */
+    private Summary summaryOf(ScheduleEvent event, User user, Long guestResponseId) {
+        Long eventId = event.getId();
         List<ScheduleOption> options = options(eventId);
         List<ScheduleResponse> responses = responseRepository.findByEventIdOrderByCreatedAtAscIdAsc(eventId);
         List<ScheduleAnswer> answers = responses.isEmpty() ? List.of()
@@ -626,8 +634,9 @@ public class ScheduleService {
             User respondent = response.getUserId() == null ? null : users.get(response.getUserId());
             String name = response.isGuest() ? response.getGuestName()
                     : respondent == null ? "" : respondent.getName();
-            return new Respondent(response.getId(), response.getUserId(), name, response.isGuest(),
-                    user != null && Objects.equals(response.getUserId(), user.getId()), response.getComment(),
+            boolean me = user != null ? Objects.equals(response.getUserId(), user.getId())
+                    : guestResponseId != null && guestResponseId.equals(response.getId());
+            return new Respondent(response.getId(), response.getUserId(), name, response.isGuest(), me, response.getComment(),
                     answersByResponse.getOrDefault(response.getId(), Map.of()), response.getUpdatedAt());
         }).toList();
         Set<Long> answeredUserIds = responses.stream().map(ScheduleResponse::getUserId).filter(Objects::nonNull)
@@ -647,8 +656,100 @@ public class ScheduleService {
         return new Summary(event, Optional.ofNullable(users.get(event.getCreatorId())).map(User::getName).orElse(""),
                 options, tallies, ScheduleBestOption.best(tallies.values()), respondents, notAnswered,
                 answeredCount, members.size(), decided, isPastDeadline(event), canAnswer(event, user),
-                creator && event.isOpen(), creator && event.isOpen(), canManage(event, user),
+                creator && event.isOpen(), creator && event.isOpen(), user != null && canManage(event, user),
                 respondents.stream().filter(Respondent::me).findFirst().orElse(null));
+    }
+
+    // ------------------------------------------------------------------ ゲスト（アカウントのない人。リンクのトークンで 1 件だけ）
+
+    public static final int GUEST_NAME_MAX = 30;
+
+    /** ゲスト用リンクのイベント。トークンが違う・ゲスト用リンクが無効なら 404（「このリンクは無効です」） */
+    public ScheduleEvent requireGuestEvent(String guestToken) {
+        ScheduleEvent event = guestToken == null || guestToken.isBlank() ? null
+                : eventRepository.findByGuestToken(guestToken).orElse(null);
+        if (event == null || !event.isGuestEnabled()) {
+            throw ScheduleAccessException.guestLinkInvalid();
+        }
+        return event;
+    }
+
+    /** ゲストの修正用リンクの回答。トークンが違う・イベントのゲスト用リンクが無効なら 404 */
+    public ScheduleResponse requireGuestResponse(String editToken) {
+        ScheduleResponse response = editToken == null || editToken.isBlank() ? null
+                : responseRepository.findByGuestEditToken(editToken).orElse(null);
+        ScheduleEvent event = response == null ? null : get(response.getEventId());
+        if (event == null || !event.isGuestEnabled()) {
+            throw ScheduleAccessException.guestLinkInvalid();
+        }
+        return response;
+    }
+
+    /** このイベントに対する、ブラウザに保存された修正用トークンの回答（違うイベントのもの・無効なものは null） */
+    public ScheduleResponse guestResponseFor(ScheduleEvent event, String editToken) {
+        if (editToken == null || editToken.isBlank()) {
+            return null;
+        }
+        return responseRepository.findByGuestEditToken(editToken)
+                .filter(response -> response.getEventId().equals(event.getId()))
+                .orElse(null);
+    }
+
+    /** ゲスト向けの集計。名前と ○△× だけを見せる（社員のメール・社員番号などはもともと含まない） */
+    @Transactional(readOnly = true)
+    public Summary guestSummary(ScheduleEvent event, ScheduleResponse mine) {
+        return summaryOf(event, null, mine == null ? null : mine.getId());
+    }
+
+    /**
+     * ゲストの初回の回答。名前（1〜30 文字、同じイベントのゲストと重複不可）が必要。
+     * 修正用のトークンを付けて保存し、修正用リンクとブラウザの Cookie に使う。
+     */
+    @Transactional
+    public ScheduleResponse submitGuestAnswer(String guestToken, String guestName, Map<Long, String> answers, String comment) {
+        ScheduleEvent event = requireGuestEvent(guestToken);
+        ensureAcceptingAnswers(event);
+        Map<String, FieldError> errors = new LinkedHashMap<>();
+        String name = strip(guestName);
+        if (name == null) {
+            errors.put("guestName", new FieldError("schedule.error.guestNameRequired", new Object[0]));
+        } else if (length(name) > GUEST_NAME_MAX) {
+            errors.put("guestName", new FieldError("schedule.error.guestNameTooLong", new Object[]{GUEST_NAME_MAX}));
+        } else if (responseRepository.existsByEventIdAndGuestName(event.getId(), name)) {
+            errors.put("guestName", new FieldError("schedule.error.guestNameTaken", new Object[0]));
+        }
+        Map<Long, ScheduleAnswerValue> values;
+        try {
+            values = validateAnswers(options(event.getId()), answers, comment);
+        } catch (ScheduleValidationException e) {
+            errors.putAll(e.getErrors());
+            values = Map.of();
+        }
+        if (!errors.isEmpty()) {
+            throw new ScheduleValidationException(errors);
+        }
+        ScheduleResponse response = new ScheduleResponse();
+        response.setEventId(event.getId());
+        response.setGuestName(name);
+        response.setGuestEditToken(ScheduleTokens.newToken());
+        return saveResponse(response, values, comment);
+    }
+
+    /** ゲストの回答の修正（修正用トークンで本人の回答だけ。名前は変えられない） */
+    @Transactional
+    public ScheduleResponse updateGuestAnswer(String editToken, Map<Long, String> answers, String comment) {
+        ScheduleResponse response = requireGuestResponse(editToken);
+        ScheduleEvent event = get(response.getEventId());
+        ensureAcceptingAnswers(event);
+        return saveResponse(response, validateAnswers(options(event.getId()), answers, comment), comment);
+    }
+
+    /** ゲスト用リンクのトークンを作り直す（古いリンクは使えなくなる）。作成者だけ、受付中のときだけ */
+    @Transactional
+    public ScheduleEvent regenerateGuestToken(Long id, User user) {
+        ScheduleEvent event = requireEditable(id, user);
+        event.setGuestToken(ScheduleTokens.newToken());
+        return eventRepository.save(event);
     }
 
     // ------------------------------------------------------------------ 入力チェック
@@ -659,13 +760,18 @@ public class ScheduleService {
 
     /** 検証済みの入力 */
     private record Validated(String title, String description, LocalDateTime deadlineAt, ScheduleTargetType targetType,
-                             Set<Long> targetIds, Set<Long> keptOptionIds, List<Slot> newSlots) {
+                             Set<Long> targetIds, Set<Long> keptOptionIds, List<Slot> newSlots, boolean guestEnabled) {
 
         void applyTo(ScheduleEvent event) {
             event.setTitle(title);
             event.setDescription(description);
             event.setDeadlineAt(deadlineAt);
             event.setTargetType(targetType);
+            event.setGuestEnabled(guestEnabled);
+            // 初めて有効にしたときにトークンを作る。無効にしてもトークンは残し、再び有効にすると同じリンクが使える
+            if (guestEnabled && event.getGuestToken() == null) {
+                event.setGuestToken(ScheduleTokens.newToken());
+            }
         }
     }
 
@@ -749,7 +855,8 @@ public class ScheduleService {
         if (!errors.isEmpty()) {
             throw new ScheduleValidationException(errors);
         }
-        return new Validated(title, description, deadlineAt, targetType, targetIds, keptOptionIds, newSlots);
+        return new Validated(title, description, deadlineAt, targetType, targetIds, keptOptionIds, newSlots,
+                form.isGuestEnabled());
     }
 
     private static Slot parseRow(ScheduleForm.OptionRow row, int index, Map<String, FieldError> errors) {

@@ -597,6 +597,175 @@ class ScheduleServiceTest {
         assertThat(service.summary(event.getId(), member).canManage()).isFalse();
     }
 
+    // ------------------------------------------------------------------ ゲスト
+
+    @Test
+    void guestLinkIsOffByDefaultAndTokenIsLongRandom() {
+        ScheduleEvent off = service.create(creator, form("歓迎会", row("2026-12-18", "19:00", "")));
+        assertThat(off.isGuestEnabled()).isFalse();
+        assertThat(off.getGuestToken()).isNull();
+
+        ScheduleForm form = form("歓迎会", row("2026-12-18", "19:00", ""));
+        form.setGuestEnabled(true);
+        ScheduleEvent on = service.create(creator, form);
+        ScheduleEvent another = service.create(creator, form);
+
+        // 256 ビットの乱数を Base64URL にした 43 文字。イベントごとに違う
+        assertThat(on.getGuestToken()).hasSize(43).matches("[A-Za-z0-9_-]+");
+        assertThat(another.getGuestToken()).isNotEqualTo(on.getGuestToken());
+        assertThat(service.requireGuestEvent(on.getGuestToken()).getId()).isEqualTo(on.getId());
+    }
+
+    @Test
+    void t6DisabledOrRegeneratedLinksAreInvalidAndTheNewLinkWorks() {
+        ScheduleForm form = form("歓迎会", row("2026-12-18", "19:00", ""));
+        form.setGuestEnabled(true);
+        ScheduleEvent event = service.create(creator, form);
+        String original = event.getGuestToken();
+
+        // 無効にすると、リンクは使えない
+        ScheduleForm off = service.toForm(event);
+        off.setGuestEnabled(false);
+        service.update(event.getId(), creator, off);
+        assertGuestLinkInvalid(original);
+
+        // もう一度有効にすると、同じリンクが使える
+        ScheduleForm on = service.toForm(event);
+        on.setGuestEnabled(true);
+        service.update(event.getId(), creator, on);
+        assertThat(service.requireGuestEvent(original).getId()).isEqualTo(event.getId());
+
+        // 作り直すと、古いリンクは無効、新しいリンクは使える
+        assertThatThrownBy(() -> service.regenerateGuestToken(event.getId(), member)).isInstanceOf(ScheduleAccessException.class);
+        String regenerated = service.regenerateGuestToken(event.getId(), creator).getGuestToken();
+        assertThat(regenerated).isNotEqualTo(original);
+        assertGuestLinkInvalid(original);
+        assertThat(service.requireGuestEvent(regenerated).getId()).isEqualTo(event.getId());
+        assertThat(service.submitGuestAnswer(regenerated, "佐藤", answers(service.options(event.getId()), "OK"), null))
+                .extracting(ScheduleResponse::getGuestName).isEqualTo("佐藤");
+        assertThatThrownBy(() -> service.submitGuestAnswer(original, "鈴木",
+                answers(service.options(event.getId()), "OK"), null)).isInstanceOf(ScheduleAccessException.class);
+        assertGuestLinkInvalid(null);
+        assertGuestLinkInvalid("x".repeat(43));
+    }
+
+    @Test
+    void t7SecondGuestWithTheSameNameIsRejected() {
+        ScheduleEvent event = guestEvent();
+        ScheduleEvent other = guestEvent();
+        Map<Long, String> ok = answers(service.options(event.getId()), "OK");
+
+        ScheduleResponse first = service.submitGuestAnswer(event.getGuestToken(), " 山田 ", ok, null);
+
+        assertThat(first.getGuestName()).isEqualTo("山田");
+        assertThat(first.getUserId()).isNull();
+        assertThat(first.getGuestEditToken()).hasSize(43);
+        assertThatThrownBy(() -> service.submitGuestAnswer(event.getGuestToken(), "山田", ok, null))
+                .isInstanceOfSatisfying(ScheduleValidationException.class, e -> assertThat(e.getErrors().get("guestName").messageKey())
+                        .isEqualTo("schedule.error.guestNameTaken"));
+        // 別のイベントなら同じ名前でもよい
+        service.submitGuestAnswer(other.getGuestToken(), "山田", answers(service.options(other.getId()), "NO"), null);
+        assertThat(responseRepository.findByEventIdOrderByCreatedAtAscIdAsc(event.getId())).hasSize(1);
+    }
+
+    @Test
+    void guestNameIsRequiredAndLimitedAndErrorsAreReportedTogether() {
+        ScheduleEvent event = guestEvent();
+
+        assertThatThrownBy(() -> service.submitGuestAnswer(event.getGuestToken(), " ", Map.of(), "あ".repeat(201)))
+                .isInstanceOfSatisfying(ScheduleValidationException.class, e -> assertThat(e.getErrors()).containsOnlyKeys(
+                        "guestName", "answer_" + service.options(event.getId()).get(0).getId(), "comment"));
+        assertThatThrownBy(() -> service.submitGuestAnswer(event.getGuestToken(), "名".repeat(31),
+                answers(service.options(event.getId()), "OK"), null))
+                .isInstanceOfSatisfying(ScheduleValidationException.class, e -> assertThat(e.getErrors().get("guestName").messageKey())
+                        .isEqualTo("schedule.error.guestNameTooLong"));
+        assertThat(service.submitGuestAnswer(event.getGuestToken(), "名".repeat(30),
+                answers(service.options(event.getId()), "OK"), null).getId()).isNotNull();
+    }
+
+    @Test
+    void guestUpdatesOnlyTheirOwnAnswerWithTheEditToken() {
+        ScheduleEvent event = guestEvent();
+        List<ScheduleOption> options = service.options(event.getId());
+        ScheduleResponse yamada = service.submitGuestAnswer(event.getGuestToken(), "山田", answers(options, "OK"), null);
+        ScheduleResponse sato = service.submitGuestAnswer(event.getGuestToken(), "佐藤", answers(options, "OK"), null);
+
+        service.updateGuestAnswer(yamada.getGuestEditToken(), answers(options, "NO"), "やっぱり無理");
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(service.answersOf(responseRepository.findById(yamada.getId()).orElseThrow()))
+                .containsEntry(options.get(0).getId(), ScheduleAnswerValue.NO);
+        assertThat(service.answersOf(responseRepository.findById(sato.getId()).orElseThrow()))
+                .containsEntry(options.get(0).getId(), ScheduleAnswerValue.OK);
+        // 修正用トークンは、そのイベントのものだけ有効
+        ScheduleEvent other = guestEvent();
+        assertThat(service.guestResponseFor(event, yamada.getGuestEditToken()).getId()).isEqualTo(yamada.getId());
+        assertThat(service.guestResponseFor(other, yamada.getGuestEditToken())).isNull();
+        assertThat(service.guestResponseFor(event, null)).isNull();
+        // ゲストの集計では自分の列だけ「自分」。確定・管理はできない
+        ScheduleService.Summary summary = service.guestSummary(event, responseRepository.findById(yamada.getId()).orElseThrow());
+        assertThat(summary.respondents()).extracting(ScheduleService.Respondent::me).containsExactly(true, false);
+        assertThat(summary.canManage()).isFalse();
+        assertThat(summary.canEdit()).isFalse();
+        assertThat(summary.canAnswer()).isFalse();
+    }
+
+    @Test
+    void guestsCannotAnswerClosedEventsOrUseLinksAfterGuestAccessIsTurnedOff() {
+        ScheduleEvent event = guestEvent();
+        List<ScheduleOption> options = service.options(event.getId());
+        ScheduleResponse guest = service.submitGuestAnswer(event.getGuestToken(), "山田", answers(options, "OK"), null);
+
+        // T11（ゲスト）：確定後は回答も修正もできない
+        service.decide(event.getId(), options.get(0).getId(), creator);
+        assertThatThrownBy(() -> service.submitGuestAnswer(event.getGuestToken(), "佐藤", answers(options, "OK"), null))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getMessageKey()).isEqualTo("schedule.error.answerClosed"));
+        assertThatThrownBy(() -> service.updateGuestAnswer(guest.getGuestEditToken(), answers(options, "NO"), null))
+                .isInstanceOf(BusinessException.class);
+
+        // ゲスト用リンクを無効にすると、修正用リンクも使えない
+        ScheduleEvent open = guestEvent();
+        ScheduleResponse other = service.submitGuestAnswer(open.getGuestToken(), "鈴木",
+                answers(service.options(open.getId()), "OK"), null);
+        ScheduleForm off = service.toForm(open);
+        off.setGuestEnabled(false);
+        service.update(open.getId(), creator, off);
+        assertThatThrownBy(() -> service.requireGuestResponse(other.getGuestEditToken()))
+                .isInstanceOfSatisfying(ScheduleAccessException.class, e -> assertThat(e.getStatus()).isEqualTo(404));
+    }
+
+    @Test
+    void guestAnswersAppearInTalliesButNotInMemberCounts() {
+        ScheduleEvent event = guestEvent();
+        List<ScheduleOption> options = service.options(event.getId());
+        service.submitGuestAnswer(event.getGuestToken(), "山田", answers(options, "OK"), null);
+        service.submitAnswer(event.getId(), member, answers(options, "MAYBE"), null);
+        entityManager.flush();
+        entityManager.clear();
+
+        ScheduleService.Summary summary = service.summary(event.getId(), creator);
+
+        assertThat(summary.tallies().get(options.get(0).getId())).isEqualTo(new ScheduleBestOption.Tally(options.get(0).getId(), 1, 1, 0));
+        assertThat(summary.answeredCount()).isEqualTo(1);
+        assertThat(summary.respondents()).extracting(ScheduleService.Respondent::guest).containsExactly(true, false);
+    }
+
+    private ScheduleEvent guestEvent() {
+        ScheduleForm form = form("ゲスト歓迎", row("2026-12-18", "19:00", ""));
+        form.setGuestEnabled(true);
+        return service.create(creator, form);
+    }
+
+    private void assertGuestLinkInvalid(String token) {
+        assertThatThrownBy(() -> service.requireGuestEvent(token))
+                .isInstanceOfSatisfying(ScheduleAccessException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(404);
+                    assertThat(e.getMessage()).isEqualTo("schedule.guest.invalid");
+                });
+    }
+
     // ------------------------------------------------------------------ ヘルパー
 
     /** 候補日時の順に OK / MAYBE / NO を並べた回答 */

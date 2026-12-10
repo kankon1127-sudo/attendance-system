@@ -2,19 +2,12 @@
 <html lang="ja" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout :: layout(~{::head}, ~{::main-content}, 'schedule', '日程調整')}">
 <head th:fragment="head">
     <title th:text="${#messages.msg('page.schedule') + ' - ' + #messages.msg('brand.name')}">日程調整</title>
+    <link rel="stylesheet" th:href="@{/css/schedule.css}">
     <style>
         .schedule-card { background: #fff; border-radius: 12px; padding: 20px; margin-bottom: 20px;
                          box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08); max-width: 760px; }
         .schedule-title { font-size: 18px; font-weight: 600; word-break: break-word; }
         .schedule-desc { white-space: pre-wrap; word-break: break-word; color: #475569; font-size: 14px; }
-        .answer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0;
-                      border-bottom: 1px solid #f1f5f9; }
-        .answer-row.is-new { background: #fffbeb; }
-        .answer-option { flex: 1 1 200px; font-weight: 500; }
-        .answer-choices .btn { min-width: 52px; font-size: 18px; line-height: 1.2; }
-        .answer-choices .btn-check:checked + .btn-outline-success { color: #fff; }
-        .answer-error { flex: 0 0 100%; }
-        .answer-new-label { font-size: 11px; color: #b45309; margin-left: 6px; font-weight: 400; }
     </style>
 </head>
 <body>
@@ -39,29 +32,8 @@
             <input type="hidden" name="_csrf" th:value="${scheduleCsrf}">
             <div class="alert alert-danger" id="answerErrorSummary" th:classappend="${errors.isEmpty()} ? 'd-none'"
                  th:text="#{schedule.form.hasErrors}">入力内容を確認してください。</div>
-            <div class="small text-muted mb-1" th:text="#{schedule.answer.hint}">○ 参加できる　△ 未定　× 参加できない</div>
 
-            <div class="answer-row" th:each="option : ${options}" th:with="name=${'answer_' + option.id}"
-                 th:classappend="${#lists.contains(newOptionIds, option.id)} ? 'is-new'" data-answer-row>
-                <div class="answer-option">
-                    <span th:text="${@scheduleFormat.option(option, #locale)}">12/18(金) 19:00〜</span>
-                    <span class="answer-new-label" th:if="${#lists.contains(newOptionIds, option.id)}"
-                          th:text="#{schedule.answer.newLabel}">追加</span>
-                </div>
-                <div class="btn-group answer-choices" role="group" th:attr="aria-label=${@scheduleFormat.option(option, #locale)}">
-                    <input type="radio" class="btn-check" th:name="${name}" th:id="${name + '_OK'}" value="OK"
-                           th:checked="${selected[option.id] == 'OK'}" autocomplete="off">
-                    <label class="btn btn-outline-success" th:for="${name + '_OK'}" th:title="#{schedule.answer.OK}">○</label>
-                    <input type="radio" class="btn-check" th:name="${name}" th:id="${name + '_MAYBE'}" value="MAYBE"
-                           th:checked="${selected[option.id] == 'MAYBE'}" autocomplete="off">
-                    <label class="btn btn-outline-warning" th:for="${name + '_MAYBE'}" th:title="#{schedule.answer.MAYBE}">△</label>
-                    <input type="radio" class="btn-check" th:name="${name}" th:id="${name + '_NO'}" value="NO"
-                           th:checked="${selected[option.id] == 'NO'}" autocomplete="off">
-                    <label class="btn btn-outline-danger" th:for="${name + '_NO'}" th:title="#{schedule.answer.NO}">×</label>
-                </div>
-                <div class="invalid-feedback answer-error" data-answer-error
-                     th:classappend="${errors[name] != null} ? 'd-block'" th:text="${errors[name]}"></div>
-            </div>
+            <th:block th:replace="~{schedule-fragments :: answerRows(${options}, ${selected}, ${newOptionIds}, ${errors})}"></th:block>
 
             <div class="mt-3">
                 <label class="form-label" for="comment">
@@ -81,40 +53,7 @@
             </div>
         </form>
     </div>
-
-    <script>
-        (function () {
-            var form = document.getElementById('answerForm');
-            // すべての候補日時に ○△× が必要（サーバーでも確認する）
-            form.addEventListener('submit', function (event) {
-                var ok = true;
-                form.querySelectorAll('[data-answer-row]').forEach(function (row) {
-                    var error = row.querySelector('[data-answer-error]');
-                    var answered = !!row.querySelector('input[type="radio"]:checked');
-                    error.textContent = answered ? '' : form.dataset.msgRequired;
-                    error.classList.toggle('d-block', !answered);
-                    ok = ok && answered;
-                });
-                var comment = form.elements.namedItem('comment');
-                var tooLong = Array.from(comment.value.trim()).length > parseInt(form.dataset.commentMax, 10);
-                var commentError = form.querySelector('[data-error-for="comment"]');
-                commentError.textContent = tooLong ? form.dataset.msgCommentTooLong : '';
-                comment.classList.toggle('is-invalid', tooLong);
-                ok = ok && !tooLong;
-                if (!ok) {
-                    event.preventDefault();
-                    document.getElementById('answerErrorSummary').classList.remove('d-none');
-                    var first = form.querySelector('.invalid-feedback.d-block, .is-invalid');
-                    if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }
-            });
-            // 選んだら、その行のエラーを消す
-            form.addEventListener('change', function (event) {
-                var row = event.target.closest('[data-answer-row]');
-                if (row) row.querySelector('[data-answer-error]').classList.remove('d-block');
-            });
-        }());
-    </script>
+    <script th:src="@{/js/schedule-answer.js}"></script>
 </th:block>
 </body>
 </html>

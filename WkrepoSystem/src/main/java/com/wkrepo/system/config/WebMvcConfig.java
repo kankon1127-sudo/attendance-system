@@ -41,7 +41,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
         registry.addInterceptor(localeChangeInterceptor());
         registry.addInterceptor(permissionInterceptor)
                 .addPathPatterns("/**")
-                .excludePathPatterns("/login", "/css/**", "/js/**", "/h2-console/**");
+                // /schedule/guest/**：日程調整のゲスト用リンク（ログイン不要。トークンで 1 件のイベントだけ）
+                .excludePathPatterns("/login", "/css/**", "/js/**", "/h2-console/**", "/schedule/guest/**");
         // 日程調整だけの CSRF 対策（POST などでトークンを確認する）
         registry.addInterceptor(scheduleCsrfInterceptor)
                 .addPathPatterns("/schedule", "/schedule/**");

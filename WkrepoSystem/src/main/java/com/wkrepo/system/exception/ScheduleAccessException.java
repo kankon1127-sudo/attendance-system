@@ -22,6 +22,16 @@ public class ScheduleAccessException extends RuntimeException {
         return new ScheduleAccessException(404, "schedule.error.notFound");
     }
 
+    /** ゲスト用リンク・修正用リンクが無効（トークンが違う、リンクが無効にされた、再発行された） */
+    public static ScheduleAccessException guestLinkInvalid() {
+        return new ScheduleAccessException(404, "schedule.guest.invalid");
+    }
+
+    /** ゲストの送信回数が多すぎる（429） */
+    public static ScheduleAccessException tooManyRequests() {
+        return new ScheduleAccessException(429, "schedule.guest.tooManyRequests");
+    }
+
     public int getStatus() {
         return status;
     }
