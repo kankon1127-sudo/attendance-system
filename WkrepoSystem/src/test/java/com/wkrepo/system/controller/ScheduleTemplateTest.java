@@ -235,7 +235,28 @@ class ScheduleTemplateTest {
         assertThat(html).contains("value=\"http://localhost/schedule/guest/edit/edit-token\"")
                 .contains("action=\"/schedule/guest/edit/edit-token\"")
                 .containsPattern("id=\"guestName\"[^>]*readonly")
-                .contains("この名前はすでに使われています。");
+                .contains("この名前はすでに使われています。")
+                // 同じブラウザで別の人も回答できる
+                .contains("href=\"/schedule/guest/guest-token?new=true\"").contains("別の人として回答する");
+    }
+
+    @Test
+    void guestPageForAnotherPersonTellsWhoIsRememberedInThisBrowser() {
+        event.setGuestEnabled(true);
+        event.setGuestToken("guest-token");
+        ScheduleService.Summary summary = new ScheduleService.Summary(event, "", List.of(option1), Map.of(
+                option1.getId(), new ScheduleBestOption.Tally(option1.getId(), 0, 0, 0)), Set.of(), List.of(), List.of(),
+                0, 0, null, false, false, false, false, false, null);
+        Map<String, Object> model = guestModel(summary, null, Map.of());
+        model.put("rememberedName", "<b>山田</b>");
+
+        String html = render("schedule-guest", model);
+
+        assertThat(html).contains("このブラウザでは &lt;b&gt;山田&lt;/b&gt; さんが回答済みです。")
+                .contains("href=\"/schedule/guest/guest-token\"")
+                .contains("action=\"/schedule/guest/guest-token/answer\"")
+                .doesNotContain("別の人として回答する")
+                .doesNotContainPattern("id=\"guestName\"[^>]*readonly");
     }
 
     @Test

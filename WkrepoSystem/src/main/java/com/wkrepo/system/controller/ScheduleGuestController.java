@@ -36,7 +36,8 @@ import java.util.Map;
  * 日程調整のゲスト用画面（ログイン不要。PermissionInterceptor の対象外）。
  * リンクのトークンで 1 件のイベントだけを扱い、見せるのはタイトル・説明・候補日時・集計表（名前と ○△×）だけ。
  * <ul>
- *   <li>/schedule/guest/{token}：初回は名前を入れて回答。同じブラウザで回答済みなら（Cookie）修正になる</li>
+ *   <li>/schedule/guest/{token}：初回は名前を入れて回答。同じブラウザで回答済みなら（Cookie）修正になる。
+ *       ?new=true で別の人として回答できる（ブラウザが覚えるのは最後に回答した人）</li>
  *   <li>/schedule/guest/edit/{editToken}：修正用リンク（回答後に表示）</li>
  * </ul>
  * 送信は同じ IP から 1 分間に 10 回まで（GuestRateLimiter）。
@@ -67,12 +68,21 @@ public class ScheduleGuestController {
         return ScheduleCsrfInterceptor.token(session);
     }
 
-    /** ゲスト用リンク。同じブラウザで回答済みなら、その回答の修正画面になる */
+    /**
+     * ゲスト用リンク。同じブラウザで回答済みなら、その回答の修正画面になる。
+     * ?new=true なら、回答済みでも新しい人の回答画面（1 台のブラウザで複数人が回答する・代わりに入力する場合）。
+     */
     @GetMapping("/{token}")
-    public String page(@PathVariable("token") String token, HttpServletRequest request, Model model) {
+    public String page(@PathVariable("token") String token,
+                       @RequestParam(name = "new", defaultValue = "false") boolean newPerson,
+                       HttpServletRequest request, Model model) {
         ScheduleEvent event = scheduleService.requireGuestEvent(token);
-        ScheduleResponse mine = scheduleService.guestResponseFor(event, cookieValue(request, event.getId()));
-        return render(model, request, event, token, mine, null, null, null, Map.of());
+        ScheduleResponse remembered = scheduleService.guestResponseFor(event, cookieValue(request, event.getId()));
+        if (newPerson) {
+            model.addAttribute("rememberedName", remembered == null ? null : remembered.getGuestName());
+            return render(model, request, event, token, null, null, null, null, Map.of());
+        }
+        return render(model, request, event, token, remembered, null, null, null, Map.of());
     }
 
     /** ゲストの初回の回答 */
@@ -90,6 +100,8 @@ public class ScheduleGuestController {
             redirect.addFlashAttribute("errorMessage", messages.of(e));
             return "redirect:/schedule/guest/" + token;
         } catch (ScheduleValidationException e) {
+            ScheduleResponse remembered = scheduleService.guestResponseFor(event, cookieValue(request, event.getId()));
+            model.addAttribute("rememberedName", remembered == null ? null : remembered.getGuestName());
             return render(model, request, event, token, null, answers, params.get("comment"), params.get("guestName"), e.getErrors());
         } catch (DataIntegrityViolationException e) {
             // 同じ名前の送信がほぼ同時に来た場合（DB の一意制約）
