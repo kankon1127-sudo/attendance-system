@@ -19,6 +19,10 @@ public class H2DataLocationEnvironmentPostProcessor implements EnvironmentPostPr
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+        // DB を使うテスト（@DataJpaTest）ではメモリ DB を使うので、data/ のファイルに触らない
+        if ("false".equals(environment.getProperty("app.h2.file-setup.enabled"))) {
+            return;
+        }
         Path projectRoot = findProjectRoot();
         String configuredDataDir = environment.getProperty("APP_DATA_DIR");
         Path dataDir = configuredDataDir == null || configuredDataDir.isBlank()
